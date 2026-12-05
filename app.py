@@ -51,6 +51,21 @@ def security_headers(response):
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     return response
 
+
+TRUSTED_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+@app.before_request
+def reject_untrusted_host():
+    # Host validation blocks DNS-rebinding pages from reaching this local API.
+    host = (request.host or "").lower()
+    if host.startswith("["):
+        name = host[1:host.find("]")] if "]" in host else ""
+    else:
+        name = host.rsplit(":", 1)[0] if ":" in host else host
+    if name not in TRUSTED_HOSTS:
+        return jsonify(error="Forbidden host"), 403
+
 PAGE = r"""<!doctype html>
 <html lang="en">
 <head>
@@ -664,7 +679,7 @@ def download():
     if error:
         return jsonify(error=error), 400
 
-    tmp = tempfile.mkdtemp(prefix="ffrizzy_")
+    tmp = tempfile.mkdtemp(prefix="aim_with_purpose_")
     handed_off = False
     try:
         opts = {
@@ -703,11 +718,11 @@ def download():
             path = os.path.join(tmp, files[0])
             name, mimetype = files[0], None
         else:  # several files (carousel or extras) -> zip
-            path = os.path.join(tmp, "ffrizzy.zip")
+            path = os.path.join(tmp, "aim-with-purpose.zip")
             with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as zf:
                 for f in files:
                     zf.write(os.path.join(tmp, f), f)
-            name, mimetype = "ffrizzy.zip", "application/zip"
+            name, mimetype = "aim-with-purpose.zip", "application/zip"
 
         response = send_file(path, as_attachment=True, download_name=name, mimetype=mimetype)
         if response.status_code not in (200, 206):

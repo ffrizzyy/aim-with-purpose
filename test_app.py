@@ -1,0 +1,166 @@
+"""Offline smoke tests for Aim with Purpose. Run: python -m unittest -v"""
+
+import io
+import os
+import unittest
+import zipfile
+from unittest import mock
+
+import app
+
+LAST = {}
+
+
+class FakeYDL:
+    files = ["mp4"]
+
+    def __init__(self, opts):
+        self.opts = opts
+        self.tmp = os.path.dirname(opts["outtmpl"])
+        LAST["ydl"] = self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def download(self, urls):
+        for ext in type(self).files:
+            path = self.opts["outtmpl"] % {"id": "abc123", "ext": ext}
+            with open(path, "wb") as fh:
+                fh.write(b"payload-" + ext.encode())
+
+
+class FailYDL(FakeYDL):
+    def download(self, urls):
+        raise RuntimeError("boom")
+
+
+class FakeHeaders:
+    def __init__(self, ctype):
+        self.ctype = ctype
+
+    def get_content_type(self):
+        return self.ctype
+
+
+class FakeResponse:
+    def __init__(self, url, ctype="image/jpeg", body=b"img"):
+        self.url = url
+        self.headers = FakeHeaders(ctype)
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def geturl(self):
+        return self.url
+
+    def read(self, size):
+        return self.body
+
+
+class AppTests(unittest.TestCase):
+    def setUp(self):
+        self.client = app.app.test_client()
+
+    def test_index_renders_with_security_headers(self):
+        r = self.client.get("/")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(b"Aim with Purpose", r.data)
+        self.assertIsNotNone(r.headers.get("Content-Security-Policy"))
+        self.assertEqual(r.headers.get("X-Frame-Options"), "DENY")
+        self.assertEqual(r.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(r.headers.get("Referrer-Policy"), "no-referrer")
+
+    def test_site_groups(self):
+        groups = {g["group"]: len(g["sites"]) for g in self.client.get("/sites").get_json()}
+        self.assertEqual(groups, {"Social": 11, "Video": 9, "Audio": 3, "More": 5})
+
+    def test_validation_errors(self):
+        cases = [
+            ({}, "Link not supported"),
+            ({"url": "https://example.com/x"}, "Link not supported"),
+            ({"url": "https://x.com/a", "browser": "netscape"}, "Unsupported browser"),
+            ({"url": "https://x.com/a", "quality": "4k"}, "Unsupported quality"),
+        ]
+        for body, error in cases:
+            with self.subTest(body=body):
+                r = self.client.post("/info", json=body)
+                self.assertEqual(r.status_code, 400)
+                self.assertEqual(r.get_json()["error"], error)
+
+        r = self.client.post("/download", json={"url": "https://example.com/x"})
+        self.assertEqual(r.status_code, 400)
+
+    def test_site_matching(self):
+        self.assertEqual(app.site_for("https://www.instagram.com/p/x"), "Instagram")
+        self.assertEqual(app.site_for("https://redd.it/x"), "Reddit")
+        self.assertEqual(app.site_for("https://x.com/a"), "X")
+        self.assertIsNone(app.site_for("https://evilinstagram.com/x"))
+        self.assertIsNone(app.site_for("ftp://youtube.com/x"))
+
+    def test_friendly_login_errors(self):
+        for msg in ("please log in", "sign in to confirm", "not a bot", "login required", "private"):
+            with self.subTest(msg=msg):
+                self.assertEqual(app.friendly(Exception(msg)), "Needs a login. Try the key menu")
+        self.assertEqual(app.friendly(Exception("boom")), "Couldn't get that video")
+
+    def test_untrusted_host_rejected(self):
+        for base in ("http://evil.example", "http://evil.example:5000", "http://127.0.0.2:5000"):
+            with self.subTest(base=base):
+                self.assertEqual(self.client.get("/", base_url=base).status_code, 403)
+        for base in ("http://127.0.0.1:5000", "http://localhost:5000", "http://[::1]:5000"):
+            with self.subTest(base=base):
+                self.assertEqual(self.client.get("/", base_url=base).status_code, 200)
+
+    def test_single_download_streams_and_cleans_up(self):
+        FakeYDL.files = ["mp4"]
+        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            r = self.client.post("/download", json={"url": "https://x.com/a", "quality": "best"})
+            data = r.get_data()
+            self.assertEqual(r.status_code, 200)
+            self.assertIn("abc123.mp4", r.headers.get("Content-Disposition"))
+            self.assertEqual(data, b"payload-mp4")
+            self.assertFalse(os.path.exists(LAST["ydl"].tmp))
+            r.close()
+
+    def test_multi_file_download_returns_zip_and_cleans_up(self):
+        FakeYDL.files = ["mp4", "webp"]
+        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            r = self.client.post("/download", json={"url": "https://x.com/a", "quality": "best"})
+            data = r.get_data()
+            self.assertEqual(r.status_code, 200)
+            self.assertIn("aim-with-purpose.zip", r.headers.get("Content-Disposition"))
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                self.assertEqual(sorted(zf.namelist()), ["abc123.mp4", "abc123.webp"])
+            self.assertFalse(os.path.exists(LAST["ydl"].tmp))
+            r.close()
+
+    def test_failed_download_cleans_temp(self):
+        with mock.patch.object(app, "YoutubeDL", FailYDL):
+            r = self.client.post("/download", json={"url": "https://x.com/a", "quality": "best"})
+            self.assertEqual(r.status_code, 400)
+            self.assertFalse(os.path.exists(LAST["ydl"].tmp))
+
+    def test_thumbnail_redirect_validation(self):
+        cases = [
+            ("https://1.1.1.1/t.jpg", "image/jpeg", True),
+            ("http://1.1.1.1/t.jpg", "image/jpeg", False),
+            ("https://127.0.0.1/t.jpg", "image/jpeg", False),
+            ("https://1.1.1.1/t.jpg", "text/html", False),
+        ]
+        for final, ctype, ok in cases:
+            with self.subTest(final=final, ctype=ctype):
+                with mock.patch("urllib.request.urlopen", return_value=FakeResponse(final, ctype)):
+                    out = app.fetch_thumb("https://8.8.8.8/t.jpg")
+                self.assertEqual(out is not None, ok)
+        self.assertIsNone(app.fetch_thumb("http://8.8.8.8/t.jpg"))
+
+
+if __name__ == "__main__":
+    unittest.main()

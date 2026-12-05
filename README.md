@@ -2,7 +2,7 @@
 
 A local video downloader for Instagram, TikTok, X, Reddit, YouTube, Facebook, and 20+ other sites. It runs entirely on your own computer — no accounts, no cloud service, no analytics.
 
-Built with [Flask](https://flask.palletsprojects.com/) and [yt-dlp](https://github.com/yt-dlp/yt-dlp), packaged as a single Python file with an embedded web UI.
+Built by **ffrizzy** with [Flask](https://flask.palletsprojects.com/) and [yt-dlp](https://github.com/yt-dlp/yt-dlp), packaged as a single Python file with an embedded web UI.
 
 ---
 
@@ -63,7 +63,7 @@ The app opens **http://127.0.0.1:5000** in your browser automatically.
 3. Choose **Video** or **Audio** and pick a quality/format.
 4. Optionally enable **Cover**, **Subs**, or **Caption**.
 5. If the post needs a login, pick your browser in the **key menu** (you must already be logged in there).
-6. Click **Download**. Multiple files are delivered as `ffrizzy.zip`.
+6. Click **Download**. Multiple files are delivered as `aim-with-purpose.zip`.
 
 Browsers may ask permission to download multiple files when you process a long list — allow it.
 
@@ -139,7 +139,7 @@ Notes:
 
 - Video output is merged to **MP4** (requires ffmpeg).
 - Playlist links download only the linked video; multi-item posts and carousels are capped at **20 entries**.
-- A download that produces more than one file (carousel, or extras enabled) is returned as **`ffrizzy.zip`**.
+- A download that produces more than one file (carousel, or extras enabled) is returned as **`aim-with-purpose.zip`**.
 - Temp files are written to the OS temp directory and deleted immediately after the response.
 
 ## How it works
@@ -222,7 +222,7 @@ Download a link using the same request body as `/info`.
 
 Response:
 
-- `200` — attachment. A single file keeps its original name; multiple files are returned as `ffrizzy.zip` (`application/zip`).
+- `200` — attachment. A single file keeps its original name; multiple files are returned as `aim-with-purpose.zip` (`application/zip`).
 - `400` — `{ "error": "..." }` for invalid input or a failed download.
 - `404` — `{ "error": "Nothing found" }` if yt-dlp produced no files.
 
@@ -269,9 +269,20 @@ Keep the host at `127.0.0.1` unless you deliberately want other devices on your 
 | Port 5000 already in use | Change `port=5000` near the bottom of `app.py`. |
 | App won't start | Run `pip install -r requirements.txt`; make sure Python 3.11+ is installed. |
 
+## Testing
+
+The smoke tests run offline — yt-dlp downloads and thumbnail fetches are stubbed.
+
+```bash
+python -m unittest -v
+```
+
+Coverage: routing, input validation, security headers, Host checking, download streaming, ZIP output, and temp-file cleanup.
+
 ## Privacy and security
 
 - The server binds to `127.0.0.1` only — it is not reachable from other machines on your network.
+- Requests are rejected unless the `Host` header is `localhost`, `127.0.0.1`, or `::1`, which blocks DNS-rebinding attempts.
 - No telemetry, no external backend; traffic goes only between your machine and the source site.
 - Temporary downloads live in the OS temp folder and are removed after each request.
 - Thumbnail fetching validates that the host resolves to a public IP, re-checks the final URL after redirects (basic SSRF protection), and rejects non-image content.
@@ -289,6 +300,7 @@ aim-with-purpose/
 ├── requirements.txt  # Python dependencies
 ├── start.bat         # Windows launcher (installs deps, runs app)
 ├── start.sh          # macOS/Linux launcher (executable)
+├── test_app.py       # offline smoke tests (unittest)
 ├── .gitignore        # Python/OS/editor ignores
 ├── .gitattributes    # line-ending rules
 ├── README.md
