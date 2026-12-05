@@ -16,7 +16,8 @@ Built by **ffrizzy** with [Flask](https://flask.palletsprojects.com/) and [yt-dl
 - **Video or audio** — download video (up to best available, or 1080/720/480/360p) or extract audio as MP3/M4A.
 - **Preview first** — fetch the site, account, duration, and thumbnail before downloading.
 - **Extras** — optionally save the cover image, subtitles (English/Indonesian when available), and the post caption.
-- **Session cookies** — reuse a browser you're already logged into, or import a `cookies.txt` export for login-only posts, including **private Instagram accounts you follow**. On Windows, Chrome/Edge cookies are encrypted with App-Bound Encryption, so Firefox or a file export is the reliable route.
+- **Edge auto-connect (Windows)** — sign in once in a separate Edge window; the app reads the session through Edge's own local debugging port and reuses it on later runs.
+- **Session cookies** — reuse a browser you're already logged into, import a `cookies.txt` export, or paste a DevTools header for login-only posts, including **private Instagram accounts you follow**. On Windows, Chrome/Edge cookies are encrypted with App-Bound Encryption, so Edge auto-connect, Firefox, or a file export is the reliable route.
 - **Carousels and multi-file results** — automatically bundled into a single ZIP.
 - **Privacy-friendly** — binds to `127.0.0.1` only, deletes its temporary files after each download, and only fetches thumbnails from public hosts.
 - **One-file app** — the entire front end (HTML/CSS/JS) is embedded in `app.py`.
@@ -34,9 +35,10 @@ Python packages (installed automatically by the start scripts):
 ```
 flask>=3.1,<4
 yt-dlp
+websocket-client>=1.7
 ```
 
-Flask is capped below 4.0 so majors can't break the app silently. yt-dlp is intentionally left unpinned — site extractors change constantly, and only recent versions keep downloads working. Re-run `pip install -U yt-dlp` whenever a site stops working.
+Flask is capped below 4.0 so majors can't break the app silently. yt-dlp is intentionally left unpinned — site extractors change constantly, and only recent versions keep downloads working. Re-run `pip install -U yt-dlp` whenever a site stops working. `websocket-client` is used only by Edge auto-connect on Windows.
 
 ## Quick start
 
@@ -68,23 +70,37 @@ The app opens **http://127.0.0.1:5000** in your browser automatically.
 2. Press **Enter** or the **→** button to **preview** the post.
 3. Choose **Video** or **Audio** and pick a quality/format.
 4. Optionally enable **Cover**, **Subs**, or **Caption**.
-5. **Login-only post?** Open the **key menu** and pick the browser you are already signed into, or choose **cookies.txt** and import an export. The menu does not log you in — it borrows an existing session.
+5. **Login-only post?** Open the **key menu** and pick the browser you are already signed into, choose **Edge (auto)** on Windows, or import a `cookies.txt` / paste a Cookie header. Apart from Edge (auto), the menu does not log you in — it borrows an existing session.
 6. Click **Download**. Multiple files are delivered as `aim-with-purpose.zip`.
 
 Browsers may ask permission to download multiple files when you process a long list — allow it.
+
+### Edge auto-connect (Windows)
+
+This is the simplest route when Edge is your everyday browser:
+
+1. Paste the post link, then open the **key menu** and choose **Edge (auto)**.
+2. A separate Edge window opens to the site. Sign in there. This is not your normal Edge profile — the app uses its own at `%LOCALAPPDATA%\Aim with Purpose\edge-profile`.
+3. Once the app sees a session cookie, it closes that window and shows **Edge ✓**. Preview and download as usual.
+4. On later runs the app reuses the saved session: it opens Edge invisibly, reads the cookies, and closes it — usually in a few seconds.
+
+It requires Microsoft Edge and `websocket-client` (installed with the other dependencies). The debugging port is localhost-only, and the app never sees your password. To sign out or start fresh, delete `%LOCALAPPDATA%\Aim with Purpose` — the next **Edge (auto)** run asks you to sign in again.
 
 ### Login-only posts (cookies)
 
 The key menu reads cookies from your browser; it cannot sign in for you.
 
+- **Edge auto-connect** — best on Windows; see above.
 - **Firefox** works well on all platforms — sign in there, then pick Firefox in the menu.
-- **Chrome / Edge on Windows** encrypt cookies with App-Bound Encryption, which yt-dlp cannot decrypt. You'll see *"Chrome/Edge cookies are locked by Windows"*. Use Firefox instead, or:
+- **Chrome / Edge on Windows** encrypt cookies with App-Bound Encryption, which yt-dlp cannot decrypt. You'll see *"Chrome/Edge cookies are locked by Windows"*. Use Edge (auto) or Firefox instead, or:
 - **cookies.txt** — install a "Get cookies.txt LOCALLY"-style extension, export cookies for the site while signed in, then choose `cookies.txt` in the key menu and pick the file. It stays in memory and is written to a temporary file only for the request, then deleted.
 - **Paste…** — no extension needed: copy the `cookie:` request header from your browser's DevTools and paste it into the menu (see "No extension" below).
 
 ### Using Edge (Windows)
 
-Edge can't hand its cookies to yt-dlp on Windows: a running Edge locks its cookie database, and even after closing it, Windows App-Bound Encryption blocks decryption. The way around it is to let Edge export the cookies itself:
+**Start with Edge (auto)** above — it lets Edge hand over cookies from the app's own profile, so App-Bound Encryption and the locked cookie database are not a problem.
+
+If you want to use your everyday Edge profile instead, Edge can't hand its cookies to yt-dlp directly: a running Edge locks its cookie database, and even after closing it, Windows App-Bound Encryption blocks decryption. The way around it is to let Edge export the cookies itself:
 
 1. In Edge, install a cookies.txt exporter — search the Edge Add-ons store for `cookies.txt`, or install *Get cookies.txt LOCALLY* from the Chrome Web Store (Edge supports Chrome extensions).
 2. Sign in to the site in Edge with the account that can see the post.
@@ -285,6 +301,26 @@ Response:
 
 Error messages are intentionally friendly: `Needs ffmpeg installed`, `Needs a login. Try the key menu`, `Couldn't get that video`.
 
+### Edge auto-connect (Windows)
+
+#### `POST /edge/start`
+
+Opens the app-managed Edge profile for a one-time sign-in, or harvests a session saved there. Request:
+
+```json
+{ "url": "https://www.instagram.com/p/..." }
+```
+
+Omit `url` to sign in to Instagram by default. Returns `{ "phase": "waiting" }`; `400` if Edge or `websocket-client` is missing or the link is unsupported, `409` if a run is already in progress, and `415` if the body is not JSON.
+
+#### `GET /edge/status`
+
+Returns `{ "phase": ..., "error": ..., "cookies": ... }`. `phase` is `waiting`, `ready`, `error`, or `idle`. The Netscape-format `cookies` string is handed out once, with the `ready` response.
+
+#### `POST /edge/cancel`
+
+Closes the Edge window belonging to the current run. Requires a JSON body (send `{}`).
+
 ## Configuration
 
 All configuration lives at the top of `app.py`.
@@ -321,7 +357,9 @@ Keep the host at `127.0.0.1` unless you deliberately want other devices on your 
 |---|---|
 | `Needs ffmpeg installed` | Install ffmpeg and ensure `ffmpeg` is on your `PATH`; restart the terminal. |
 | `Needs a login. Import cookies.txt or reuse a browser login` | Sign in in your browser, then pick it in the key menu — or export `cookies.txt` and import it there. |
-| `Chrome/Edge cookies are locked by Windows` | Windows App-Bound Encryption blocks Chrome/Edge cookie reads. Use Firefox, or import a `cookies.txt` export. |
+| `Chrome/Edge cookies are locked by Windows` | Windows App-Bound Encryption blocks Chrome/Edge cookie reads. Use **Edge (auto)**, Firefox, or import a `cookies.txt` export. |
+| `Microsoft Edge was not found` | Edge auto-connect is Windows-only. On macOS/Linux use Firefox, `cookies.txt`, or Paste…. |
+| `Sign-in wasn't detected` | Sign in fully in the window Edge (auto) opened, then wait a few seconds. If it still fails, delete `%LOCALAPPDATA%\Aim with Purpose` and try again. |
 | `Not a Netscape cookies.txt file` | Export the file in Netscape format ("Get cookies.txt LOCALLY" extensions do this by default). |
 | `Couldn't get that video` / a site stopped working | Update the engine: `pip install -U yt-dlp`, then restart the app. |
 | Clipboard button does nothing | Allow clipboard access in the browser, or paste manually with `Ctrl+V`. |
@@ -336,7 +374,7 @@ The smoke tests run offline — yt-dlp downloads and thumbnail fetches are stubb
 python -m unittest -v
 ```
 
-Coverage: routing, input validation, security headers, Host checking, download streaming, ZIP output, and temp-file cleanup.
+Coverage: routing, input validation, security headers, Host checking, download streaming, ZIP output, temp-file cleanup, and Edge cookie conversion/filtering.
 
 The same suite runs in GitHub Actions on every push and pull request against Python 3.11, 3.12, 3.13, and 3.14 (see `.github/workflows/tests.yml`).
 
@@ -346,6 +384,7 @@ The same suite runs in GitHub Actions on every push and pull request against Pyt
 - Requests are rejected unless the `Host` header is `localhost`, `127.0.0.1`, or `::1`, which blocks DNS-rebinding attempts.
 - No telemetry, no external backend; traffic goes only between your machine and the source site.
 - Temporary downloads live in the OS temp folder and are removed after each request.
+- Edge auto-connect keeps its own profile in `%LOCALAPPDATA%\Aim with Purpose\edge-profile` and uses a localhost-only debugging port that exists only while Edge is open. Your normal Edge profile is never touched, and the app closes the window after reading the session.
 - Thumbnail fetching validates that the host resolves to a public IP, re-checks the final URL after redirects (basic SSRF protection), and rejects non-image content.
 - Cookies live only for one request: browser cookies are read by yt-dlp, and an imported `cookies.txt` is written to a temporary file that is deleted as soon as the extraction finishes. Nothing is stored by this app.
 

@@ -236,6 +236,64 @@ class AppTests(unittest.TestCase):
                 self.assertEqual(out is not None, ok)
         self.assertIsNone(app.fetch_thumb("http://8.8.8.8/t.jpg"))
 
+    def test_edge_start_validation(self):
+        with mock.patch.object(app, "edge_exe", return_value=None):
+            r = self.client.post("/edge/start", json={})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Edge was not found", r.get_json()["error"])
+
+        with mock.patch.object(app, "websocket", None):
+            r = self.client.post("/edge/start", json={})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("websocket-client", r.get_json()["error"])
+
+        with mock.patch.object(app, "websocket", object()), \
+                mock.patch.object(app, "edge_exe", return_value="msedge"), \
+                mock.patch.object(app, "edge_worker"):
+            r = self.client.post("/edge/start", json={"url": "https://example.com/x"})
+            self.assertEqual(r.status_code, 400)
+            self.assertEqual(r.get_json()["error"], "Link not supported")
+
+        r = self.client.post("/edge/start", data="{}", content_type="text/plain")
+        self.assertEqual(r.status_code, 415)
+
+    def test_edge_status_consumes_cookies(self):
+        app.EDGE_STATE.update(phase="ready", cookies="# Netscape HTTP Cookie File\n", error=None)
+        self.addCleanup(app.EDGE_STATE.update, phase="idle", cookies=None, error=None)
+        self.assertEqual(
+            self.client.get("/edge/status").get_json()["cookies"],
+            "# Netscape HTTP Cookie File\n",
+        )
+        self.assertIsNone(self.client.get("/edge/status").get_json()["cookies"])
+
+    def test_cdp_to_netscape(self):
+        cookies = [
+            {"name": "sessionid", "value": "abc", "domain": ".instagram.com",
+             "path": "/", "secure": True, "expires": 1893456000},
+            {"name": "datr", "value": "x", "domain": "instagram.com",
+             "path": "/", "secure": False, "expires": -1},
+            {"name": "", "value": "y", "domain": ".instagram.com"},
+            {"name": "bad", "value": "a\tb", "domain": ".instagram.com",
+             "path": "/", "secure": False, "expires": 0},
+        ]
+        text = app.cdp_to_netscape(cookies)
+        self.assertTrue(text.startswith("# Netscape HTTP Cookie File\n"))
+        self.assertIn(".instagram.com\tTRUE\t/\tTRUE\t1893456000\tsessionid\tabc", text)
+        self.assertIn("instagram.com\tFALSE\t/\tFALSE\t2147483647\tdatr\tx", text)
+        self.assertIn("\tbad\tab", text)
+        self.assertNotIn("\n\t", text)
+
+    def test_edge_cookie_filter_and_login_detection(self):
+        cookies = [
+            {"name": "sessionid", "value": "a", "domain": ".instagram.com"},
+            {"name": "csrftoken", "value": "b", "domain": "instagram.com"},
+            {"name": "other", "value": "c", "domain": ".tiktok.com"},
+        ]
+        picked = app._cookies_for(cookies, "instagram.com")
+        self.assertEqual([c["name"] for c in picked], ["sessionid", "csrftoken"])
+        self.assertTrue(app._has_login(picked))
+        self.assertFalse(app._has_login(app._cookies_for(cookies, "tiktok.com")))
+
 
 if __name__ == "__main__":
     unittest.main()

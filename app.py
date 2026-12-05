@@ -16,12 +16,15 @@ Only download content you own or have permission to save.
 
 import base64
 import ipaddress
+import json
 import os
 import re
 import shutil
 import socket
+import subprocess
 import tempfile
 import threading
+import time
 import urllib.request
 import webbrowser
 import zipfile
@@ -29,6 +32,11 @@ from contextlib import contextmanager
 from urllib.parse import urlparse
 
 from flask import Flask, jsonify, request, send_file
+
+try:
+    import websocket
+except ImportError:
+    websocket = None
 
 try:
     from yt_dlp import YoutubeDL
@@ -320,13 +328,14 @@ PAGE = r"""<!doctype html>
   </div>
 
   <div class="row">
-    <label class="sel" title="Reuse a browser you're logged in to, load a cookies.txt export, or paste a DevTools Cookie header">
+    <label class="sel" title="Sign in once in a private Edge window, reuse a browser you're logged in to, load a cookies.txt export, or paste a DevTools Cookie header">
       <svg class="ico" aria-hidden="true"><use href="#i-key"/></svg>
       <select id="browser" class="gloss" aria-label="Browser cookies">
         <option value="">Off</option>
+        <option value="edge" id="edgeOpt">Edge (auto)</option>
         <option value="chrome">Chrome</option>
         <option value="firefox">Firefox</option>
-        <option value="edge">Edge</option>
+        <option value="edge-manual">Edge (cookies)</option>
         <option value="safari">Safari</option>
         <option value="file" id="fileOpt">cookies.txt</option>
         <option value="paste" id="pasteOpt">Paste…</option>
@@ -385,8 +394,12 @@ const saveBlob = (blob, name) => {
 const getLinks = () => $('url').value.split(/\s+/).filter(Boolean);
 const fmt = s => { if (!s) return '–'; s = Math.round(s); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 const busy = on => { $('go').disabled = on; $('fetch').disabled = on; };
-let cookies = '', cookieSource = '';
-const browserValue = () => (['file', 'paste'].includes($('browser').value) ? '' : $('browser').value);
+let cookies = '', cookieSource = '', edgeTimer = null;
+const browserValue = () => {
+  const v = $('browser').value;
+  if (v === 'edge-manual') return 'edge';
+  return ['file', 'paste', 'edge'].includes(v) ? '' : v;
+};
 const opts = url => ({url, browser: browserValue(), quality, extras, cookies});
 
 function setStatus(kind, msg) {
@@ -507,14 +520,59 @@ document.querySelectorAll('[data-x]').forEach(c => c.addEventListener('click', (
 }));
 $('fetch').addEventListener('click', preview);
 $('go').addEventListener('click', save);
+const resetCookieLabels = () => {
+  $('fileOpt').textContent = 'cookies.txt';
+  $('pasteOpt').textContent = 'Paste…';
+  $('edgeOpt').textContent = 'Edge (auto)';
+};
+const cancelEdge = async () => {
+  if (edgeTimer) { clearInterval(edgeTimer); edgeTimer = null; }
+  try {
+    await fetch('/edge/cancel', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+  } catch {}
+};
+const edgeFail = msg => {
+  cookies = ''; cookieSource = ''; resetCookieLabels();
+  $('browser').value = '';
+  setStatus('err', msg || 'Edge sign-in failed');
+};
+const startEdge = async () => {
+  setStatus('busy', 'Opening Edge… sign in there');
+  try {
+    const r = await fetch('/edge/start', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({url: getLinks()[0] || ''})});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok && r.status !== 409) throw new Error(d.error || 'Could not open Edge');
+  } catch (e) { edgeFail(e.message); return; }
+  const deadline = Date.now() + 200000;
+  setStatus('busy', 'Waiting for sign-in in Edge…');
+  edgeTimer = setInterval(async () => {
+    if (Date.now() > deadline) { cancelEdge(); return edgeFail('Edge sign-in timed out'); }
+    try {
+      const d = await (await fetch('/edge/status')).json();
+      if (d.phase === 'ready' && d.cookies) {
+        clearInterval(edgeTimer); edgeTimer = null;
+        cookies = d.cookies; cookieSource = 'edge';
+        $('edgeOpt').textContent = 'Edge ✓';
+        $('browser').value = 'edge';
+        setStatus('ok', 'Cookies loaded from Edge');
+      } else if (d.phase === 'error' || d.phase === 'idle') {
+        clearInterval(edgeTimer); edgeTimer = null;
+        edgeFail(d.phase === 'error' ? d.error : 'Edge sign-in stopped. Try again');
+      }
+    } catch {}
+  }, 2000);
+};
 $('browser').addEventListener('change', () => {
   const b = $('browser').value;
   $('pasteBox').hidden = true;
+  if (b !== 'edge' && edgeTimer) cancelEdge();
   if (b === 'file') { $('cookiesFile').click(); return; }
   if (b === 'paste') { $('pasteBox').hidden = false; $('pasteText').focus(); return; }
-  cookies = ''; cookieSource = ''; $('fileOpt').textContent = 'cookies.txt'; $('pasteOpt').textContent = 'Paste…';
-  $('cookiesFile').value = '';
-  if (b === 'chrome' || b === 'edge') setStatus('hint', 'Windows may block this browser. If it fails, export or paste cookies');
+  cookies = ''; cookieSource = ''; $('cookiesFile').value = '';
+  resetCookieLabels();
+  if (b === 'edge') { startEdge(); return; }
+  if (b === 'chrome' || b === 'edge-manual') setStatus('hint', 'Windows blocks reading this browser. Use Edge (auto), paste, or Firefox');
   else setStatus('');
 });
 $('cookiesFile').addEventListener('cancel', () => { $('browser').value = cookieSource; });
@@ -523,7 +581,7 @@ $('cookiesFile').addEventListener('change', async () => {
   if (!f) { $('browser').value = cookieSource; return; }
   const bad = msg => {
     cookies = ''; cookieSource = ''; $('browser').value = ''; $('cookiesFile').value = '';
-    $('fileOpt').textContent = 'cookies.txt'; $('pasteOpt').textContent = 'Paste…';
+    resetCookieLabels();
     setStatus('err', msg);
   };
   if (f.size > 2000000) return bad('Cookies file is too large');
@@ -532,6 +590,7 @@ $('cookiesFile').addEventListener('change', async () => {
   const first = text.trim().split('\n', 1)[0].toLowerCase();
   if (!first.includes('netscape') && !first.includes('http cookie file')) return bad('Not a Netscape cookies.txt file');
   cookies = text; cookieSource = 'file';
+  resetCookieLabels();
   $('fileOpt').textContent = 'cookies.txt ✓';
   $('cookiesFile').value = '';
   $('browser').value = 'file';
@@ -546,6 +605,7 @@ $('pasteLoad').addEventListener('click', () => {
   const text = $('pasteText').value.trim();
   if (!text) return setStatus('err', 'Paste a Cookie header or cookies.txt text');
   cookies = text; cookieSource = 'paste';
+  resetCookieLabels();
   $('pasteOpt').textContent = 'Pasted ✓';
   $('pasteBox').hidden = true;
   $('browser').value = 'paste';
@@ -766,6 +826,275 @@ def friendly(exc: Exception) -> str:
     return "Couldn't get that video"
 
 
+# --- Edge auto-connect (Windows) -------------------------------------------
+# Edge is launched with its own profile and a localhost-only debugging port, so
+# Edge itself decrypts its cookies and hands them over. Your normal Edge profile
+# is never touched.
+EDGE_TIMEOUT = 180
+EDGE_AUTH = {
+    "sessionid", "auth_token", "c_user", "SAPISID", "__Secure-3PSID",
+    "reddit_session", "li_at",
+}
+EDGE_STATE = {
+    "phase": "idle", "cookies": None, "error": None,
+    "running": False, "cancel": False, "port": None, "browser": None,
+}
+EDGE_LOCK = threading.Lock()
+
+
+def edge_profile() -> str:
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "Aim with Purpose", "edge-profile")
+
+
+def edge_exe():
+    if os.name != "nt":
+        return None
+    for root in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"),
+                 os.environ.get("LOCALAPPDATA")):
+        if root:
+            path = os.path.join(root, "Microsoft", "Edge", "Application", "msedge.exe")
+            if os.path.isfile(path):
+                return path
+    return shutil.which("msedge")
+
+
+def _edge_marker() -> str:
+    return os.path.join(edge_profile(), "DevToolsActivePort")
+
+
+def _http_json(port: int, path: str):
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=3) as r:
+        return json.load(r)
+
+
+def _cdp(ws_url: str, method: str, params: dict | None = None, timeout: float = 8) -> dict:
+    if websocket is None:
+        raise RuntimeError("websocket-client is not installed")
+    conn = websocket.create_connection(ws_url, timeout=timeout)
+    try:
+        conn.send(json.dumps({"id": 1, "method": method, "params": params or {}}))
+        end = time.time() + timeout
+        while time.time() < end:
+            msg = json.loads(conn.recv())
+            if msg.get("id") == 1:
+                if msg.get("error"):
+                    raise RuntimeError(msg["error"].get("message", "Edge error"))
+                return msg.get("result") or {}
+        raise RuntimeError("Edge did not respond")
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _read_port():
+    try:
+        with open(_edge_marker(), encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        if len(lines) >= 2 and lines[0].isdigit():
+            return int(lines[0]), lines[1]
+    except OSError:
+        pass
+    return None
+
+
+def _live_edge():
+    parsed = _read_port()
+    if not parsed:
+        return None
+    try:
+        _http_json(parsed[0], "/json/version")
+        return parsed
+    except Exception:
+        return None
+
+
+def _page_ws(port: int) -> str:
+    for target in _http_json(port, "/json/list"):
+        if target.get("type") == "page" and target.get("webSocketDebuggerUrl"):
+            return target["webSocketDebuggerUrl"]
+    raise RuntimeError("Edge has no open page")
+
+
+def _live_cookies(port: int):
+    return _cdp(_page_ws(port), "Storage.getCookies").get("cookies") or []
+
+
+def _cookies_for(cookies, domain: str):
+    out = []
+    for cookie in cookies:
+        host = (cookie.get("domain") or "").lstrip(".").lower()
+        if not host:
+            continue
+        if host == domain or host.endswith("." + domain) or domain.endswith("." + host):
+            out.append(cookie)
+    return out
+
+
+def _has_login(cookies) -> bool:
+    return any(c.get("name") in EDGE_AUTH for c in cookies)
+
+
+def cdp_to_netscape(cookies) -> str:
+    lines = ["# Netscape HTTP Cookie File"]
+    for cookie in cookies:
+        name = re.sub(r"[\t\r\n]", "", str(cookie.get("name") or ""))
+        value = re.sub(r"[\t\r\n]", "", str(cookie.get("value") or ""))
+        domain = str(cookie.get("domain") or "").strip()
+        if not name or not domain:
+            continue
+        include = "TRUE" if domain.startswith(".") else "FALSE"
+        secure = "TRUE" if cookie.get("secure") else "FALSE"
+        expires = int(cookie.get("expires") or 0)
+        if expires <= 0:
+            expires = 2147483647
+        path = cookie.get("path") or "/"
+        lines.append(f"{domain}\t{include}\t{path}\t{secure}\t{expires}\t{name}\t{value}")
+    return "\n".join(lines) + "\n"
+
+
+def _close_edge(port: int, browser: str):
+    try:
+        _cdp(f"ws://127.0.0.1:{port}{browser}", "Browser.close", timeout=3)
+    except Exception:
+        pass
+
+
+def _wait_port_gone(port: int, timeout: float = 4):
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            _http_json(port, "/json/version")
+        except Exception:
+            return
+        time.sleep(0.2)
+
+
+def _launch_edge(url: str, headless: bool):
+    exe = edge_exe()
+    if not exe:
+        raise RuntimeError("Microsoft Edge was not found")
+    profile = edge_profile()
+    os.makedirs(profile, exist_ok=True)
+    if not _live_edge():
+        try:
+            os.remove(_edge_marker())
+        except OSError:
+            pass
+    args = [exe, f"--user-data-dir={profile}", "--remote-debugging-port=0",
+            "--no-first-run", "--no-default-browser-check"]
+    if headless:
+        args += ["--headless=new", "--disable-gpu"]
+    args.append(url)
+    subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _wait_port(timeout: float = 25):
+    end = time.time() + timeout
+    while time.time() < end:
+        parsed = _read_port()
+        if parsed:
+            return parsed
+        time.sleep(0.25)
+    raise RuntimeError("Edge did not open its debugging port")
+
+
+def _edge_set(phase=None, **kw):
+    with EDGE_LOCK:
+        if phase:
+            EDGE_STATE["phase"] = phase
+        EDGE_STATE.update(kw)
+
+
+def _cancelled() -> bool:
+    with EDGE_LOCK:
+        return EDGE_STATE["cancel"]
+
+
+def _ready(text: str):
+    _edge_set(phase="ready", cookies=text, error=None)
+
+
+def edge_worker(domain: str):
+    try:
+        os.makedirs(edge_profile(), exist_ok=True)
+
+        live = _live_edge()
+        if live:
+            port, browser = live
+            try:
+                cookies = _cookies_for(_live_cookies(port), domain)
+            except Exception:
+                cookies = []
+            if _has_login(cookies):
+                _close_edge(port, browser)
+                _ready(cdp_to_netscape(cookies))
+                return
+            _close_edge(port, browser)
+            _wait_port_gone(port)
+
+        if _cancelled():
+            return
+
+        # Quiet attempt with the saved app-profile session.
+        _launch_edge("about:blank", headless=True)
+        port, browser = _wait_port()
+        _edge_set(port=port, browser=browser)
+        try:
+            cookies = _cookies_for(_live_cookies(port), domain)
+        except Exception:
+            cookies = []
+        if _has_login(cookies):
+            _close_edge(port, browser)
+            _ready(cdp_to_netscape(cookies))
+            return
+        _close_edge(port, browser)
+        _wait_port_gone(port)
+        _edge_set(port=None, browser=None)
+
+        if _cancelled():
+            return
+
+        # Visible window for a one-time sign-in.
+        _launch_edge(f"https://{domain}/", headless=False)
+        port, browser = _wait_port()
+        _edge_set(port=port, browser=browser)
+        end = time.time() + EDGE_TIMEOUT
+        misses = 0
+        while time.time() < end:
+            if _cancelled():
+                _close_edge(port, browser)
+                return
+            try:
+                cookies = _cookies_for(_live_cookies(port), domain)
+                misses = 0
+            except Exception:
+                misses += 1
+                if misses >= 6:
+                    _close_edge(port, browser)
+                    raise RuntimeError("Edge was closed before sign-in finished")
+                time.sleep(2)
+                continue
+            if _has_login(cookies):
+                _close_edge(port, browser)
+                _ready(cdp_to_netscape(cookies))
+                return
+            time.sleep(2)
+        _close_edge(port, browser)
+        raise RuntimeError("Sign-in wasn't detected. Try again")
+    except Exception as e:
+        _edge_set(phase="error", error=str(e))
+    finally:
+        with EDGE_LOCK:
+            EDGE_STATE["running"] = False
+            EDGE_STATE["port"] = None
+            EDGE_STATE["browser"] = None
+            if EDGE_STATE["phase"] == "waiting":
+                EDGE_STATE["phase"] = "idle"
+
+
 def fetch_thumb(url):
     """Download the thumbnail server-side (sites often block hotlinking) as a data URI."""
     if not url or not url.startswith("https://"):
@@ -901,9 +1230,60 @@ def download():
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+@app.post("/edge/start")
+def edge_start():
+    if not request.is_json:
+        return jsonify(error="JSON required"), 415
+    if websocket is None:
+        return jsonify(error="Install websocket-client to use Edge auto-connect"), 400
+    if not edge_exe():
+        return jsonify(error="Microsoft Edge was not found"), 400
+
+    url = str((request.get_json(silent=True) or {}).get("url") or "").strip()
+    if url:
+        if "://" not in url:
+            url = "https://" + url
+        domain = matched_domain(url)
+        if not domain:
+            return jsonify(error="Link not supported"), 400
+    else:
+        domain = "instagram.com"
+
+    with EDGE_LOCK:
+        if EDGE_STATE["running"]:
+            return jsonify(phase=EDGE_STATE["phase"]), 409
+        EDGE_STATE.update(phase="waiting", cookies=None, error=None, running=True,
+                          cancel=False, port=None, browser=None)
+    threading.Thread(target=edge_worker, args=(domain,), daemon=True).start()
+    return jsonify(phase="waiting")
+
+
+@app.get("/edge/status")
+def edge_status():
+    with EDGE_LOCK:
+        phase, error = EDGE_STATE["phase"], EDGE_STATE["error"]
+        cookies = EDGE_STATE["cookies"]
+        if phase == "ready":
+            EDGE_STATE["phase"] = "idle"
+            EDGE_STATE["cookies"] = None
+    return jsonify(phase=phase, error=error, cookies=cookies)
+
+
+@app.post("/edge/cancel")
+def edge_cancel():
+    if not request.is_json:
+        return jsonify(error="JSON required"), 415
+    with EDGE_LOCK:
+        EDGE_STATE["cancel"] = True
+        port, browser = EDGE_STATE["port"], EDGE_STATE["browser"]
+    if port and browser:
+        _close_edge(port, browser)
+    return jsonify(ok=True)
+
+
 if __name__ == "__main__":
     # Localhost only, so nobody else on your network can use it
     URL = "http://127.0.0.1:5000"
     print(f"Aim with Purpose is running at {URL}  (Ctrl+C to stop)")
     threading.Timer(1.0, lambda: webbrowser.open(URL)).start()
-    app.run(host="127.0.0.1", port=5000, debug=False)
+    app.run(host="127.0.0.1", port=5000, debug=False, threaded=True)
