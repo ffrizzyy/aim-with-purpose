@@ -1,8 +1,12 @@
 # Aim with Purpose
 
+[![tests](https://github.com/ffrizzyy/aim-with-purpose/actions/workflows/tests.yml/badge.svg)](https://github.com/ffrizzyy/aim-with-purpose/actions/workflows/tests.yml)
+
 A local video downloader for Instagram, TikTok, X, Reddit, YouTube, Facebook, and 20+ other sites. It runs entirely on your own computer — no accounts, no cloud service, no analytics.
 
 Built by **ffrizzy** with [Flask](https://flask.palletsprojects.com/) and [yt-dlp](https://github.com/yt-dlp/yt-dlp), packaged as a single Python file with an embedded web UI.
+
+![Aim with Purpose interface](docs/preview.png)
 
 ---
 
@@ -28,9 +32,11 @@ Built by **ffrizzy** with [Flask](https://flask.palletsprojects.com/) and [yt-dl
 Python packages (installed automatically by the start scripts):
 
 ```
-flask>=3.0
+flask>=3.1,<4
 yt-dlp
 ```
+
+Flask is capped below 4.0 so majors can't break the app silently. yt-dlp is intentionally left unpinned — site extractors change constantly, and only recent versions keep downloads working. Re-run `pip install -U yt-dlp` whenever a site stops working.
 
 ## Quick start
 
@@ -279,6 +285,8 @@ python -m unittest -v
 
 Coverage: routing, input validation, security headers, Host checking, download streaming, ZIP output, and temp-file cleanup.
 
+The same suite runs in GitHub Actions on every push and pull request against Python 3.11, 3.12, 3.13, and 3.14 (see `.github/workflows/tests.yml`).
+
 ## Privacy and security
 
 - The server binds to `127.0.0.1` only — it is not reachable from other machines on your network.
@@ -301,6 +309,11 @@ aim-with-purpose/
 ├── start.bat         # Windows launcher (installs deps, runs app)
 ├── start.sh          # macOS/Linux launcher (executable)
 ├── test_app.py       # offline smoke tests (unittest)
+├── docs/
+│   └── preview.png   # interface screenshot
+├── .github/
+│   └── workflows/
+│       └── tests.yml # CI: unittest on Python 3.11–3.14
 ├── .gitignore        # Python/OS/editor ignores
 ├── .gitattributes    # line-ending rules
 ├── README.md

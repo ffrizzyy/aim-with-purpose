@@ -1,3 +1,5 @@
 # Requires Python 3.11+ (current yt-dlp)
-flask>=3.0
+flask>=3.1,<4
+# Kept unpinned on purpose: site extractors change constantly and only the
+# latest yt-dlp can download from them. Run `pip install -U yt-dlp` when a site breaks.
 yt-dlp
