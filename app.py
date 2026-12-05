@@ -19,6 +19,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -46,9 +47,21 @@ except ImportError:
 app = Flask(__name__)
 
 CSP = (
-    "default-src 'none'; img-src data:; style-src 'unsafe-inline'; "
+    "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; "
     "script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; "
     "form-action 'none'; frame-ancestors 'none'"
+)
+
+FAVICON = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">'
+    '<title>Aim with Purpose</title>'
+    '<defs><linearGradient id="t" x1="0.15" y1="0" x2="0.85" y2="1">'
+    '<stop offset="0" stop-color="#2c2c33"/><stop offset=".5" stop-color="#0e0e11"/>'
+    '<stop offset="1" stop-color="#000"/></linearGradient></defs>'
+    '<rect width="240" height="240" rx="48" fill="url(#t)"/>'
+    '<g transform="translate(0 15.3)">'
+    '<path d="M44 200L120 28L196 200" fill="none" stroke="#fff" stroke-width="18"/>'
+    '<circle cx="120" cy="150" r="20" fill="#fff"/></g></svg>'
 )
 
 
@@ -81,6 +94,7 @@ PAGE = r"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Aim with Purpose</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
   * { box-sizing: border-box; }
   body {
@@ -156,15 +170,35 @@ PAGE = r"""<!doctype html>
                 border: 0; border-radius: 14px; background: none; color: #9b9ba6; font-size: 14px; }
   .seg button[aria-pressed="true"] { background: #fff; color: #09090b; font-weight: 600; }
 
-  /* quality + extras */
-  .chips { display: flex; gap: 8px; }
-  .chip {
-    flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
-    height: 58px; border-radius: 16px; color: #c9c9d0; font-size: 12px; letter-spacing: .02em;
-  }
-  .chip[aria-pressed="true"] { color: #09090b; background: #fff; border-color: #fff; box-shadow: none; }
-  .label { display: flex; align-items: center; gap: 8px; margin: 2px 2px -6px; font-size: 11.5px; color: #8a8a95; }
-  .label .ico { width: 14px; height: 14px; }
+  /* dropdowns */
+  .sel { position: relative; display: flex; align-items: center; min-width: 0; color: #c9c9d0; }
+  .sel.wide { width: 100%; }
+  .sel.key { width: 164px; flex: none; }
+  .sel .lead { position: absolute; left: 14px; pointer-events: none; }
+  .sel .chev { position: absolute; right: 12px; width: 16px; height: 16px; color: #8a8a95; pointer-events: none; }
+  select { appearance: none; -webkit-appearance: none; width: 100%; height: 54px; padding: 0 36px 0 42px;
+           border-radius: 18px; color: #f0f0f3; font-size: 14px; }
+  option { background: #121215; color: #fff; }
+
+  /* extras: checkboxes on the same surface as the dropdowns */
+  .checks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .check { display: flex; align-items: center; gap: 7px; height: 54px; padding: 0 12px; border-radius: 16px;
+           font-size: 12.5px; color: #c9c9d0; cursor: pointer; user-select: none;
+           transition: background-color .15s ease, color .15s ease; }
+  .check .ico { width: 16px; height: 16px; }
+  .check span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .check input { appearance: none; -webkit-appearance: none; flex: none; width: 17px; height: 17px; margin: 0 0 0 auto;
+                 border-radius: 5px; border: 1px solid rgba(255,255,255,.28); background: rgba(0,0,0,.35);
+                 display: grid; place-items: center; cursor: pointer;
+                 transition: background-color .15s ease, border-color .15s ease; }
+  .check input::after { content: ""; width: 8px; height: 4px; border-left: 2px solid #09090b; border-bottom: 2px solid #09090b;
+                        transform: rotate(-45deg) translateY(-1px) scale(0); transition: transform .12s ease; }
+  .check input:checked { background: #f4f4f6; border-color: #f4f4f6; }
+  .check input:checked::after { transform: rotate(-45deg) translateY(-1px) scale(1); }
+  .check:has(input:checked) { background: #f4f4f6; border-color: #f4f4f6; color: #09090b; box-shadow: none; }
+  .check:has(input:checked) input { background: #09090b; border-color: #09090b; }
+  .check:has(input:checked) input::after { border-color: #fff; }
+  .check:has(input:focus-visible) { outline: 2px solid #fff; outline-offset: 2px; }
 
   /* preview */
   .preview { display: none; gap: 14px; align-items: center; padding: 12px; border-radius: 18px;
@@ -179,11 +213,6 @@ PAGE = r"""<!doctype html>
 
   /* action row */
   .row { display: flex; gap: 10px; }
-  .sel { position: relative; display: flex; align-items: center; width: 148px; flex: none; color: #c9c9d0; }
-  .sel .ico { position: absolute; left: 14px; pointer-events: none; }
-  select { appearance: none; -webkit-appearance: none; width: 100%; height: 54px; padding: 0 10px 0 42px;
-           border-radius: 18px; color: #f0f0f3; font-size: 14px; }
-  option { background: #121215; color: #fff; }
   .go { flex: 1; height: 54px; display: flex; align-items: center; justify-content: center; gap: 10px;
         border: 0; border-radius: 18px; font-size: 16px; font-weight: 600; color: #09090b; background: #fff; }
   .go:hover:not(:disabled) { background: #e9e9ec; }
@@ -242,9 +271,13 @@ PAGE = r"""<!doctype html>
              grid-template-areas: "title title" "card works" "note works"; align-items: start; }
     .works { padding-top: 6px; }
   }
+  @media (max-width: 400px) {
+    .check { padding: 0 9px; gap: 6px; font-size: 12px; }
+    .check .ico { display: none; }
+    .sel.key { width: 150px; }
+  }
   @media (max-width: 380px) {
-    .chip { height: 52px; font-size: 11px; }
-    .sel { width: 124px; }
+    .sel.key { width: 142px; }
     .logo { width: 44px; left: 18px; top: 18px; }
   }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
@@ -256,6 +289,7 @@ PAGE = r"""<!doctype html>
     <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
     <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.5-1.5"/></symbol>
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></symbol>
     <symbol id="i-clip" viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M8 5H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></symbol>
     <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 12h18M3 16h4M17 8h4M17 16h4"/></symbol>
@@ -277,10 +311,16 @@ PAGE = r"""<!doctype html>
   </defs>
 </svg>
 
-<svg class="logo" viewBox="62 32 256 246" role="img" aria-label="ffrizzy">
-  <title>ffrizzy</title>
-  <g transform="translate(76.0 46)" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"><path d="M7 121 V45 A38 38 0 0 1 45 7 H63"/><path d="M94 121 V45 A38 38 0 0 1 132 7 H150"/><path d="M169 93 A28 28 0 0 1 197 65 H221"/></g>
-  <path transform="translate(105.6 252)" d="M19.836 -24.128H14.5V0.0H4.582V-24.128H0.986V-32.364H4.582V-33.292Q4.582 -39.266 8.004 -42.369Q11.426 -45.472 18.038 -45.472Q19.14 -45.472 19.662 -45.414V-37.004Q16.82 -37.178 15.66 -36.192Q14.5 -35.206 14.5 -32.654V-32.364H19.836Z M39.216 -24.128H33.88V0.0H23.962V-24.128H20.366V-32.364H23.962V-33.292Q23.962 -39.266 27.384 -42.369Q30.806 -45.472 37.418 -45.472Q38.52 -45.472 39.042 -45.414V-37.004Q36.2 -37.178 35.04 -36.192Q33.88 -35.206 33.88 -32.654V-32.364H39.216Z M62.424 -32.712V-22.214H59.698Q55.986 -22.214 54.13 -20.619Q52.274 -19.024 52.274 -15.022V0.0H42.356V-32.364H52.274V-26.97Q54.014 -29.638 56.624 -31.175Q59.234 -32.712 62.424 -32.712Z M64.752 -41.064Q64.752 -43.384 66.405 -44.921Q68.058 -46.458 70.668 -46.458Q73.22 -46.458 74.873 -44.921Q76.526 -43.384 76.526 -41.064Q76.526 -38.802 74.873 -37.265Q73.22 -35.728 70.668 -35.728Q68.058 -35.728 66.405 -37.265Q64.752 -38.802 64.752 -41.064ZM75.598 -32.364V0.0H65.68V-32.364Z M90.57 -8.178H104.606V0.0H79.492V-7.888L92.948 -24.186H79.608V-32.364H104.316V-24.476Z M117.838 -8.178H131.874V0.0H106.76V-7.888L120.216 -24.186H106.876V-32.364H131.584V-24.476Z M168.886 -32.364 148.586 15.37H137.914L145.338 -1.102L132.172 -32.364H143.25L150.732 -12.122L158.156 -32.364Z" fill="#FFFFFF"/>
+<svg class="logo" viewBox="0 0 240 240" role="img" aria-label="Aim with Purpose">
+  <defs>
+    <linearGradient id="lg" gradientUnits="userSpaceOnUse" x1="50" y1="0" x2="190" y2="240">
+      <stop offset="0" stop-color="#ffffff"/><stop offset=".55" stop-color="#d9d9df"/><stop offset="1" stop-color="#9a9aa4"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(0 15.3)">
+    <path d="M44 200L120 28L196 200" fill="none" stroke="url(#lg)" stroke-width="18" stroke-linejoin="miter" stroke-linecap="butt"/>
+    <circle cx="120" cy="150" r="20" fill="url(#lg)"/>
+  </g>
 </svg>
 
 <div class="stack">
@@ -309,37 +349,41 @@ PAGE = r"""<!doctype html>
     <button id="mAudio" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-music"/></svg>Audio</button>
   </div>
 
-  <div id="qVideo" class="chips" role="group" aria-label="Video quality">
-    <button class="chip gloss" data-q="best" aria-pressed="true" title="Best available"><svg class="ico" aria-hidden="true"><use href="#i-sparkles"/></svg>Best</button>
-    <button class="chip gloss" data-q="1080" aria-pressed="false" title="1080p"><svg class="ico" aria-hidden="true"><use href="#i-monitor"/></svg>1080</button>
-    <button class="chip gloss" data-q="720" aria-pressed="false" title="720p"><svg class="ico" aria-hidden="true"><use href="#i-monitor"/></svg>720</button>
-    <button class="chip gloss" data-q="480" aria-pressed="false" title="480p"><svg class="ico" aria-hidden="true"><use href="#i-phone"/></svg>480</button>
-    <button class="chip gloss" data-q="360" aria-pressed="false" title="360p, smallest"><svg class="ico" aria-hidden="true"><use href="#i-phone"/></svg>360</button>
-  </div>
-  <div id="qAudio" class="chips" role="group" aria-label="Audio format" hidden>
-    <button class="chip gloss" data-q="mp3" aria-pressed="true" title="MP3, works everywhere"><svg class="ico" aria-hidden="true"><use href="#i-music"/></svg>MP3</button>
-    <button class="chip gloss" data-q="m4a" aria-pressed="false" title="M4A, better quality"><svg class="ico" aria-hidden="true"><use href="#i-music"/></svg>M4A</button>
-  </div>
+  <label class="sel wide" title="Quality">
+    <svg class="ico lead" aria-hidden="true"><use id="qIcon" href="#i-sparkles"/></svg>
+    <select id="quality" class="gloss" aria-label="Quality"></select>
+    <svg class="ico chev" aria-hidden="true"><use href="#i-chev"/></svg>
+  </label>
 
-  <div class="chips" role="group" aria-label="Extras">
-    <button class="chip gloss" data-x="cover" aria-pressed="false" title="Also save the cover image"><svg class="ico" aria-hidden="true"><use href="#i-image"/></svg>Cover</button>
-    <button class="chip gloss" data-x="subs" aria-pressed="false" title="Also save subtitles when available"><svg class="ico" aria-hidden="true"><use href="#i-cc"/></svg>Subs</button>
-    <button class="chip gloss" data-x="text" aria-pressed="false" title="Also save the caption text"><svg class="ico" aria-hidden="true"><use href="#i-text"/></svg>Caption</button>
+  <div class="checks" role="group" aria-label="Extras">
+    <label class="check gloss" title="Also save the cover image">
+      <svg class="ico" aria-hidden="true"><use href="#i-image"/></svg><span>Cover</span>
+      <input type="checkbox" data-x="cover" aria-label="Cover">
+    </label>
+    <label class="check gloss" title="Also save subtitles when available">
+      <svg class="ico" aria-hidden="true"><use href="#i-cc"/></svg><span>Subs</span>
+      <input type="checkbox" data-x="subs" aria-label="Subtitles">
+    </label>
+    <label class="check gloss" title="Also save the caption text">
+      <svg class="ico" aria-hidden="true"><use href="#i-text"/></svg><span>Caption</span>
+      <input type="checkbox" data-x="text" aria-label="Caption">
+    </label>
   </div>
 
   <div class="row">
-    <label class="sel" title="Sign in once in a private Edge window, reuse a browser you're logged in to, load a cookies.txt export, or paste a DevTools Cookie header">
-      <svg class="ico" aria-hidden="true"><use href="#i-key"/></svg>
+    <label class="sel key" title="Sign in once in a private Edge window, reuse a browser you're logged in to, load a cookies.txt export, or paste a DevTools Cookie header">
+      <svg class="ico lead" aria-hidden="true"><use href="#i-key"/></svg>
       <select id="browser" class="gloss" aria-label="Browser cookies">
         <option value="">Off</option>
         <option value="edge" id="edgeOpt">Edge (auto)</option>
         <option value="chrome">Chrome</option>
         <option value="firefox">Firefox</option>
-        <option value="edge-manual">Edge (cookies)</option>
+        <option value="edge-manual">Edge cookies</option>
         <option value="safari">Safari</option>
         <option value="file" id="fileOpt">cookies.txt</option>
         <option value="paste" id="pasteOpt">Paste…</option>
       </select>
+      <svg class="ico chev" aria-hidden="true"><use href="#i-chev"/></svg>
     </label>
     <input type="file" id="cookiesFile" accept=".txt,text/plain" hidden>
     <button id="go" class="go"><svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>Download</button>
@@ -366,6 +410,20 @@ PAGE = r"""<!doctype html>
 const $ = id => document.getElementById(id);
 let mode = 'video', quality = 'best', sites = [], groups = [];
 const extras = {cover: false, subs: false, text: false};
+
+/* Keep the tab alive; the server stops once the last tab is gone. */
+const AWP_TOKEN = '__AWP_TOKEN__';
+const TAB_ID = crypto.randomUUID ? crypto.randomUUID() : 'tab-' + Math.random().toString(36).slice(2);
+const lifecycle = (path, body) => fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'},
+  body: JSON.stringify(body), keepalive: true}).catch(() => {});
+const heartbeat = () => lifecycle('/alive', {token: AWP_TOKEN, tab: TAB_ID});
+heartbeat();
+setInterval(heartbeat, 4000);
+addEventListener('pagehide', () => {
+  const body = JSON.stringify({token: AWP_TOKEN, tab: TAB_ID});
+  const sent = navigator.sendBeacon && navigator.sendBeacon('/leave', new Blob([body], {type: 'application/json'}));
+  if (!sent) lifecycle('/leave', {token: AWP_TOKEN, tab: TAB_ID});
+});
 
 /*API*/
 async function api(path, body) {
@@ -498,26 +556,36 @@ async function save() {
   busy(false);
 }
 
+const QUALITIES = {
+  video: [['best', 'Best available'], ['1080', '1080p'], ['720', '720p'], ['480', '480p'], ['360', '360p']],
+  audio: [['mp3', 'MP3 · 192 kbps'], ['m4a', 'M4A · best quality']],
+};
+function fillQuality() {
+  const select = $('quality');
+  select.textContent = '';
+  QUALITIES[mode].forEach(([value, label]) => {
+    const option = document.createElement('option');
+    option.value = value; option.textContent = label;
+    select.appendChild(option);
+  });
+  select.value = quality;
+  $('qIcon').setAttribute('href', mode === 'video' ? '#i-sparkles' : '#i-music');
+}
 function setMode(m) {
   mode = m;
   $('mVideo').setAttribute('aria-pressed', m === 'video');
   $('mAudio').setAttribute('aria-pressed', m === 'audio');
-  $('qVideo').hidden = m !== 'video';
-  $('qAudio').hidden = m !== 'audio';
-  pick(m === 'video' ? 'best' : 'mp3');
-}
-function pick(q) {
-  quality = q;
-  document.querySelectorAll('[data-q]').forEach(c => c.setAttribute('aria-pressed', c.dataset.q === q));
+  quality = m === 'video' ? 'best' : 'mp3';
+  fillQuality();
 }
 
 $('mVideo').addEventListener('click', () => setMode('video'));
 $('mAudio').addEventListener('click', () => setMode('audio'));
-document.querySelectorAll('[data-q]').forEach(c => c.addEventListener('click', () => pick(c.dataset.q)));
-document.querySelectorAll('[data-x]').forEach(c => c.addEventListener('click', () => {
-  const k = c.dataset.x; extras[k] = !extras[k];
-  c.setAttribute('aria-pressed', extras[k]);
+$('quality').addEventListener('change', () => { quality = $('quality').value; });
+document.querySelectorAll('[data-x]').forEach(input => input.addEventListener('change', () => {
+  extras[input.dataset.x] = input.checked;
 }));
+fillQuality();
 $('fetch').addEventListener('click', preview);
 $('go').addEventListener('click', save);
 const resetCookieLabels = () => {
@@ -837,7 +905,7 @@ EDGE_AUTH = {
 }
 EDGE_STATE = {
     "phase": "idle", "cookies": None, "error": None,
-    "running": False, "cancel": False, "port": None, "browser": None,
+    "running": False, "cancel": False, "port": None, "browser": None, "pid": None,
 }
 EDGE_LOCK = threading.Lock()
 
@@ -988,7 +1056,8 @@ def _launch_edge(url: str, headless: bool):
     if headless:
         args += ["--headless=new", "--disable-gpu"]
     args.append(url)
-    subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _edge_set(pid=proc.pid)
 
 
 def _wait_port(timeout: float = 25):
@@ -1095,6 +1164,73 @@ def edge_worker(domain: str):
                 EDGE_STATE["phase"] = "idle"
 
 
+# --- page lifecycle: closing the last tab stops the app and its Edge --------
+TAB_STALE = 15  # a tab that stops sending heartbeats was closed or crashed
+TAB_GRACE = 5   # brief wait so a reload can register the new page first
+PAGE_TOKEN = secrets.token_urlsafe(18)
+TABS = {}
+TABS_SEEN = False
+STOP_AT = None
+TABS_LOCK = threading.Lock()
+
+
+def tab_alive(tab: str):
+    global STOP_AT, TABS_SEEN
+    with TABS_LOCK:
+        TABS[tab] = time.time()
+        TABS_SEEN = True
+        STOP_AT = None
+
+
+def tab_leave(tab: str):
+    global STOP_AT
+    with TABS_LOCK:
+        TABS.pop(tab, None)
+        STOP_AT = None if TABS else time.time() + TAB_GRACE
+
+
+def stop_edge():
+    live = _live_edge()
+    if live:
+        _close_edge(*live)
+    with EDGE_LOCK:
+        port, browser = EDGE_STATE["port"], EDGE_STATE["browser"]
+        pid = EDGE_STATE["pid"] if EDGE_STATE["running"] else None
+    if port and browser:
+        _close_edge(port, browser)
+    if pid and os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(pid)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+        )
+
+
+def stop_for_good():
+    try:
+        stop_edge()
+    finally:
+        os._exit(0)
+
+
+def reap_tabs():
+    """Stop the server once the last browser tab is gone."""
+    global STOP_AT
+    while True:
+        time.sleep(0.75)
+        now = time.time()
+        due = False
+        with TABS_LOCK:
+            stale = [k for k, seen in TABS.items() if now - seen > TAB_STALE]
+            for tab in stale:
+                del TABS[tab]
+            if stale and not TABS and STOP_AT is None:
+                STOP_AT = now + TAB_GRACE
+            if not TABS and TABS_SEEN and STOP_AT is not None and now >= STOP_AT:
+                due = True
+        if due:
+            stop_for_good()
+
+
 def fetch_thumb(url):
     """Download the thumbnail server-side (sites often block hotlinking) as a data URI."""
     if not url or not url.startswith("https://"):
@@ -1118,7 +1254,37 @@ def fetch_thumb(url):
 
 @app.get("/")
 def index():
-    return PAGE
+    return PAGE.replace("__AWP_TOKEN__", PAGE_TOKEN)
+
+
+@app.get("/favicon.svg")
+def favicon():
+    return FAVICON, 200, {"Content-Type": "image/svg+xml"}
+
+
+@app.post("/alive")
+def alive():
+    if not request.is_json:
+        return jsonify(error="JSON required"), 415
+    data = request.get_json(silent=True) or {}
+    if data.get("token") != PAGE_TOKEN:
+        return jsonify(error="Forbidden"), 403
+    tab = str(data.get("tab") or "")[:64]
+    if not tab:
+        return jsonify(error="Missing tab"), 400
+    tab_alive(tab)
+    return jsonify(ok=True)
+
+
+@app.post("/leave")
+def leave():
+    if not request.is_json:
+        return jsonify(error="JSON required"), 415
+    data = request.get_json(silent=True) or {}
+    if data.get("token") != PAGE_TOKEN:
+        return jsonify(error="Forbidden"), 403
+    tab_leave(str(data.get("tab") or "")[:64])
+    return jsonify(ok=True)
 
 
 @app.get("/sites")
@@ -1284,6 +1450,10 @@ def edge_cancel():
 if __name__ == "__main__":
     # Localhost only, so nobody else on your network can use it
     URL = "http://127.0.0.1:5000"
-    print(f"Aim with Purpose is running at {URL}  (Ctrl+C to stop)")
+    print(f"Aim with Purpose is running at {URL}  (close the tab to stop)")
+    threading.Thread(target=reap_tabs, daemon=True).start()
     threading.Timer(1.0, lambda: webbrowser.open(URL)).start()
-    app.run(host="127.0.0.1", port=5000, debug=False, threaded=True)
+    try:
+        app.run(host="127.0.0.1", port=5000, debug=False, threaded=True)
+    finally:
+        stop_edge()

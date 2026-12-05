@@ -20,6 +20,7 @@ Built by **ffrizzy** with [Flask](https://flask.palletsprojects.com/) and [yt-dl
 - **Session cookies** — reuse a browser you're already logged into, import a `cookies.txt` export, or paste a DevTools header for login-only posts, including **private Instagram accounts you follow**. On Windows, Chrome/Edge cookies are encrypted with App-Bound Encryption, so Edge auto-connect, Firefox, or a file export is the reliable route.
 - **Carousels and multi-file results** — automatically bundled into a single ZIP.
 - **Privacy-friendly** — binds to `127.0.0.1` only, deletes its temporary files after each download, and only fetches thumbnails from public hosts.
+- **Stops with the tab** — close the last tab and the server shuts down within a few seconds, closing any Edge window it opened.
 - **One-file app** — the entire front end (HTML/CSS/JS) is embedded in `app.py`.
 
 ## Requirements
@@ -60,7 +61,7 @@ pip install -r requirements.txt
 python app.py
 ```
 
-The app opens **http://127.0.0.1:5000** in your browser automatically.
+The app opens **http://127.0.0.1:5000** in your browser automatically, and stops when you close the last tab.
 
 > Make sure `ffmpeg` is installed and on your `PATH`, otherwise HD merging and MP3/M4A conversion will fail.
 
@@ -74,6 +75,10 @@ The app opens **http://127.0.0.1:5000** in your browser automatically.
 6. Click **Download**. Multiple files are delivered as `aim-with-purpose.zip`.
 
 Browsers may ask permission to download multiple files when you process a long list — allow it.
+
+The app lives only as long as its tab: closing the last open tab stops the server (and any Edge window it opened) after a few seconds. Reloading is fine — a reload registers the new page immediately. To start again, run `start.bat` / `start.sh`.
+
+The controls share one system: **Video/Audio** switches the **Quality** dropdown between video resolutions and audio formats; **Cover / Subs / Caption** are checkboxes; the **key menu** is the same dropdown component and controls session cookies.
 
 ### Edge auto-connect (Windows)
 
@@ -239,11 +244,15 @@ Browser saves it to your Downloads folder
 
 ## API reference
 
-The local server exposes four endpoints. All request/response bodies are JSON unless noted.
+The local server exposes these endpoints. All request/response bodies are JSON unless noted.
 
 ### `GET /`
 
-Returns the single-page UI (HTML).
+Returns the single-page UI (HTML), with a per-run token embedded for the tab-lifecycle calls.
+
+### `GET /favicon.svg`
+
+Returns the embedded app icon.
 
 ### `GET /sites`
 
@@ -321,6 +330,15 @@ Returns `{ "phase": ..., "error": ..., "cookies": ... }`. `phase` is `waiting`, 
 
 Closes the Edge window belonging to the current run. Requires a JSON body (send `{}`).
 
+### `POST /alive` / `POST /leave`
+
+The page reports tab liveness so the app can stop itself. Both take `{ "token": "...", "tab": "..." }`, where the token is embedded in the page and the tab id is a per-load random string.
+
+- `/alive` — sent every 4 seconds; keeps the app running.
+- `/leave` — sent with `sendBeacon` when the page unloads; if it was the last tab, the server closes any Edge window it owns and exits after 5 seconds. A reload registers the new page in time to cancel that.
+
+Tabs that stop heartbeating (browser crash, killed tab) are pruned after 15 seconds, and the same shutdown follows.
+
 ## Configuration
 
 All configuration lives at the top of `app.py`.
@@ -363,6 +381,7 @@ Keep the host at `127.0.0.1` unless you deliberately want other devices on your 
 | `Not a Netscape cookies.txt file` | Export the file in Netscape format ("Get cookies.txt LOCALLY" extensions do this by default). |
 | `Couldn't get that video` / a site stopped working | Update the engine: `pip install -U yt-dlp`, then restart the app. |
 | Clipboard button does nothing | Allow clipboard access in the browser, or paste manually with `Ctrl+V`. |
+| App disappears after I close the tab | Intended — closing the last tab stops the server and any Edge window it opened. Run `start.bat` / `start.sh` to open it again. |
 | Port 5000 already in use | Change `port=5000` near the bottom of `app.py`. |
 | App won't start | Run `pip install -r requirements.txt`; make sure Python 3.11+ is installed. |
 
@@ -374,7 +393,7 @@ The smoke tests run offline — yt-dlp downloads and thumbnail fetches are stubb
 python -m unittest -v
 ```
 
-Coverage: routing, input validation, security headers, Host checking, download streaming, ZIP output, temp-file cleanup, and Edge cookie conversion/filtering.
+Coverage: routing, input validation, security headers, Host checking, download streaming, ZIP output, temp-file cleanup, Edge cookie conversion/filtering, and tab-lifecycle tokens.
 
 The same suite runs in GitHub Actions on every push and pull request against Python 3.11, 3.12, 3.13, and 3.14 (see `.github/workflows/tests.yml`).
 
@@ -383,6 +402,7 @@ The same suite runs in GitHub Actions on every push and pull request against Pyt
 - The server binds to `127.0.0.1` only — it is not reachable from other machines on your network.
 - Requests are rejected unless the `Host` header is `localhost`, `127.0.0.1`, or `::1`, which blocks DNS-rebinding attempts.
 - No telemetry, no external backend; traffic goes only between your machine and the source site.
+- The page sends only a liveness heartbeat (run token + random tab id) to the local server; nothing else leaves the UI.
 - Temporary downloads live in the OS temp folder and are removed after each request.
 - Edge auto-connect keeps its own profile in `%LOCALAPPDATA%\Aim with Purpose\edge-profile` and uses a localhost-only debugging port that exists only while Edge is open. Your normal Edge profile is never touched, and the app closes the window after reading the session.
 - Thumbnail fetching validates that the host resolves to a public IP, re-checks the final URL after redirects (basic SSRF protection), and rejects non-image content.

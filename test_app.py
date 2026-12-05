@@ -78,6 +78,10 @@ class FakeResponse:
 class AppTests(unittest.TestCase):
     def setUp(self):
         self.client = app.app.test_client()
+        with app.TABS_LOCK:
+            app.TABS.clear()
+        app.STOP_AT = None
+        app.TABS_SEEN = False
 
     def test_index_renders_with_security_headers(self):
         r = self.client.get("/")
@@ -221,6 +225,32 @@ class AppTests(unittest.TestCase):
             r = self.client.post("/download", json={"url": "https://x.com/a", "quality": "best"})
             self.assertEqual(r.status_code, 400)
             self.assertFalse(os.path.exists(LAST["ydl"].tmp))
+
+    def test_page_lifecycle(self):
+        html = self.client.get("/").get_data(as_text=True)
+        self.assertNotIn("__AWP_TOKEN__", html)
+        self.assertIn(app.PAGE_TOKEN, html)
+
+        self.assertEqual(
+            self.client.post("/alive", data="{}", content_type="text/plain").status_code, 415
+        )
+        self.assertEqual(
+            self.client.post("/alive", json={"token": "nope", "tab": "x"}).status_code, 403
+        )
+        r = self.client.post("/alive", json={"token": app.PAGE_TOKEN, "tab": "t1"})
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("t1", app.TABS)
+
+        r = self.client.post("/leave", json={"token": app.PAGE_TOKEN, "tab": "t1"})
+        self.assertEqual(r.status_code, 200)
+        self.assertNotIn("t1", app.TABS)
+        self.assertIsNotNone(app.STOP_AT)
+
+    def test_favicon(self):
+        r = self.client.get("/favicon.svg")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("image/svg+xml", r.headers["Content-Type"])
+        self.assertIn(b"<svg", r.data)
 
     def test_thumbnail_redirect_validation(self):
         cases = [
