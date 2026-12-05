@@ -16,14 +16,21 @@ class FakeYDL:
 
     def __init__(self, opts):
         self.opts = opts
-        self.tmp = os.path.dirname(opts["outtmpl"])
+        cookiefile = opts.get("cookiefile")
+        LAST["cookiefile"] = cookiefile
+        LAST["cookie_exists"] = bool(cookiefile) and os.path.exists(cookiefile)
+        LAST["cookies_from_browser"] = opts.get("cookiesfrombrowser")
         LAST["ydl"] = self
+        self.tmp = os.path.dirname(opts["outtmpl"]) if "outtmpl" in opts else None
 
     def __enter__(self):
         return self
 
     def __exit__(self, *exc):
         return False
+
+    def extract_info(self, url, download=False):
+        return {"title": "x", "uploader": "someone", "duration": 3, "thumbnail": None}
 
     def download(self, urls):
         for ext in type(self).files:
@@ -107,8 +114,52 @@ class AppTests(unittest.TestCase):
     def test_friendly_login_errors(self):
         for msg in ("please log in", "sign in to confirm", "not a bot", "login required", "private"):
             with self.subTest(msg=msg):
-                self.assertEqual(app.friendly(Exception(msg)), "Needs a login. Try the key menu")
+                self.assertEqual(
+                    app.friendly(Exception(msg)),
+                    "Needs a login. Import cookies.txt or reuse a browser login",
+                )
         self.assertEqual(app.friendly(Exception("boom")), "Couldn't get that video")
+        self.assertIn(
+            "Chrome/Edge cookies are locked by Windows",
+            app.friendly(Exception("ERROR: Failed to decrypt with DPAPI")),
+        )
+
+    def test_cookies_file_used_and_removed(self):
+        cookies = (
+            "# Netscape HTTP Cookie File\n"
+            ".x.com\tTRUE\t/\tFALSE\t1999999999\tauth_token\tabc\n"
+        )
+        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            r = self.client.post("/info", json={"url": "https://x.com/a", "cookies": cookies})
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(LAST["cookie_exists"])
+        self.assertFalse(os.path.exists(LAST["cookiefile"]))
+        self.assertIsNone(LAST["cookies_from_browser"])
+
+    def test_cookies_file_overrides_browser(self):
+        cookies = "# HTTP Cookie File\n.x.com\tTRUE\t/\tFALSE\t1999999999\ta\tb\n"
+        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            r = self.client.post(
+                "/download",
+                json={"url": "https://x.com/a", "quality": "best", "browser": "firefox", "cookies": cookies},
+            )
+            r.get_data()
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(LAST["cookie_exists"])
+        self.assertFalse(os.path.exists(LAST["cookiefile"]))
+        r.close()
+
+    def test_cookie_validation(self):
+        cases = [
+            ({"url": "https://x.com/a", "cookies": "not a cookie file"}, "Not a Netscape cookies.txt file"),
+            ({"url": "https://x.com/a", "cookies": "# Netscape HTTP Cookie File\n" + "x" * 2_000_001},
+             "Cookies file is too large"),
+        ]
+        for body, error in cases:
+            with self.subTest(error=error):
+                r = self.client.post("/info", json=body)
+                self.assertEqual(r.status_code, 400)
+                self.assertEqual(r.get_json()["error"], error)
 
     def test_untrusted_host_rejected(self):
         for base in ("http://evil.example", "http://evil.example:5000", "http://127.0.0.2:5000"):

@@ -16,7 +16,7 @@ Built by **ffrizzy** with [Flask](https://flask.palletsprojects.com/) and [yt-dl
 - **Video or audio** — download video (up to best available, or 1080/720/480/360p) or extract audio as MP3/M4A.
 - **Preview first** — fetch the site, account, duration, and thumbnail before downloading.
 - **Extras** — optionally save the cover image, subtitles (English/Indonesian when available), and the post caption.
-- **Browser login support** — borrow cookies from Chrome, Firefox, Edge, or Safari for posts that require a login.
+- **Session cookies** — reuse a browser you're already logged into, or import a `cookies.txt` export for login-only posts. On Windows, Chrome/Edge cookies are encrypted with App-Bound Encryption, so Firefox or a file export is the reliable route.
 - **Carousels and multi-file results** — automatically bundled into a single ZIP.
 - **Privacy-friendly** — binds to `127.0.0.1` only, deletes its temporary files after each download, and only fetches thumbnails from public hosts.
 - **One-file app** — the entire front end (HTML/CSS/JS) is embedded in `app.py`.
@@ -68,10 +68,18 @@ The app opens **http://127.0.0.1:5000** in your browser automatically.
 2. Press **Enter** or the **→** button to **preview** the post.
 3. Choose **Video** or **Audio** and pick a quality/format.
 4. Optionally enable **Cover**, **Subs**, or **Caption**.
-5. If the post needs a login, pick your browser in the **key menu** (you must already be logged in there).
+5. **Login-only post?** Open the **key menu** and pick the browser you are already signed into, or choose **cookies.txt** and import an export. The menu does not log you in — it borrows an existing session.
 6. Click **Download**. Multiple files are delivered as `aim-with-purpose.zip`.
 
 Browsers may ask permission to download multiple files when you process a long list — allow it.
+
+### Login-only posts (cookies)
+
+The key menu reads cookies from your browser; it cannot sign in for you.
+
+- **Firefox** works well on all platforms — sign in there, then pick Firefox in the menu.
+- **Chrome / Edge on Windows** encrypt cookies with App-Bound Encryption, which yt-dlp cannot decrypt. You'll see *"Chrome/Edge cookies are locked by Windows"*. Use Firefox instead, or:
+- **cookies.txt** — install a "Get cookies.txt LOCALLY"-style extension, export cookies for the site while signed in, then choose `cookies.txt` in the key menu and pick the file. It stays in memory and is written to a temporary file only for the request, then deleted.
 
 ## Supported sites
 
@@ -269,7 +277,9 @@ Keep the host at `127.0.0.1` unless you deliberately want other devices on your 
 | Problem | Fix |
 |---|---|
 | `Needs ffmpeg installed` | Install ffmpeg and ensure `ffmpeg` is on your `PATH`; restart the terminal. |
-| `Needs a login. Try the key menu` | Select the browser where you are logged in; if cookie extraction fails, close that browser and try again. |
+| `Needs a login. Import cookies.txt or reuse a browser login` | Sign in in your browser, then pick it in the key menu — or export `cookies.txt` and import it there. |
+| `Chrome/Edge cookies are locked by Windows` | Windows App-Bound Encryption blocks Chrome/Edge cookie reads. Use Firefox, or import a `cookies.txt` export. |
+| `Not a Netscape cookies.txt file` | Export the file in Netscape format ("Get cookies.txt LOCALLY" extensions do this by default). |
 | `Couldn't get that video` / a site stopped working | Update the engine: `pip install -U yt-dlp`, then restart the app. |
 | Clipboard button does nothing | Allow clipboard access in the browser, or paste manually with `Ctrl+V`. |
 | Port 5000 already in use | Change `port=5000` near the bottom of `app.py`. |
@@ -294,7 +304,7 @@ The same suite runs in GitHub Actions on every push and pull request against Pyt
 - No telemetry, no external backend; traffic goes only between your machine and the source site.
 - Temporary downloads live in the OS temp folder and are removed after each request.
 - Thumbnail fetching validates that the host resolves to a public IP, re-checks the final URL after redirects (basic SSRF protection), and rejects non-image content.
-- Browser cookies are used only to authenticate a download request and are not persisted by this app.
+- Cookies live only for one request: browser cookies are read by yt-dlp, and an imported `cookies.txt` is written to a temporary file that is deleted as soon as the extraction finishes. Nothing is stored by this app.
 
 ## Legal notice
 

@@ -25,6 +25,7 @@ import threading
 import urllib.request
 import webbrowser
 import zipfile
+from contextlib import contextmanager
 from urllib.parse import urlparse
 
 from flask import Flask, jsonify, request, send_file
@@ -170,7 +171,7 @@ PAGE = r"""<!doctype html>
 
   /* action row */
   .row { display: flex; gap: 10px; }
-  .sel { position: relative; display: flex; align-items: center; width: 112px; flex: none; color: #c9c9d0; }
+  .sel { position: relative; display: flex; align-items: center; width: 124px; flex: none; color: #c9c9d0; }
   .sel .ico { position: absolute; left: 14px; pointer-events: none; }
   select { appearance: none; -webkit-appearance: none; width: 100%; height: 54px; padding: 0 10px 0 42px;
            border-radius: 18px; color: #f0f0f3; font-size: 14px; }
@@ -224,7 +225,7 @@ PAGE = r"""<!doctype html>
   }
   @media (max-width: 380px) {
     .chip { height: 52px; font-size: 11px; }
-    .sel { width: 96px; }
+    .sel { width: 112px; }
     .logo { width: 44px; left: 18px; top: 18px; }
   }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
@@ -308,16 +309,18 @@ PAGE = r"""<!doctype html>
   </div>
 
   <div class="row">
-    <label class="sel" title="Use a browser login (only if a post needs it)">
+    <label class="sel" title="Reuse a browser you're logged in to, or load a cookies.txt export">
       <svg class="ico" aria-hidden="true"><use href="#i-key"/></svg>
-      <select id="browser" class="gloss" aria-label="Browser login">
+      <select id="browser" class="gloss" aria-label="Browser cookies">
         <option value="">Off</option>
         <option value="chrome">Chrome</option>
         <option value="firefox">Firefox</option>
         <option value="edge">Edge</option>
         <option value="safari">Safari</option>
+        <option value="file" id="fileOpt">cookies.txt</option>
       </select>
     </label>
+    <input type="file" id="cookiesFile" accept=".txt,text/plain" hidden>
     <button id="go" class="go"><svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>Download</button>
   </div>
 
@@ -361,7 +364,9 @@ const saveBlob = (blob, name) => {
 const getLinks = () => $('url').value.split(/\s+/).filter(Boolean);
 const fmt = s => { if (!s) return '–'; s = Math.round(s); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 const busy = on => { $('go').disabled = on; $('fetch').disabled = on; };
-const opts = url => ({url, browser: $('browser').value, quality, extras});
+let cookies = '';
+const browserValue = () => ($('browser').value === 'file' ? '' : $('browser').value);
+const opts = url => ({url, browser: browserValue(), quality, extras, cookies});
 
 function setStatus(kind, msg) {
   const el = $('status');
@@ -481,6 +486,26 @@ document.querySelectorAll('[data-x]').forEach(c => c.addEventListener('click', (
 }));
 $('fetch').addEventListener('click', preview);
 $('go').addEventListener('click', save);
+$('browser').addEventListener('change', () => {
+  if ($('browser').value === 'file') { $('cookiesFile').click(); return; }
+  cookies = ''; $('fileOpt').textContent = 'cookies.txt'; $('cookiesFile').value = '';
+});
+$('cookiesFile').addEventListener('cancel', () => { $('browser').value = cookies ? 'file' : ''; });
+$('cookiesFile').addEventListener('change', async () => {
+  const f = $('cookiesFile').files[0];
+  if (!f) { $('browser').value = cookies ? 'file' : ''; return; }
+  const bad = msg => { cookies = ''; $('browser').value = ''; $('cookiesFile').value = ''; setStatus('err', msg); };
+  if (f.size > 2000000) return bad('Cookies file is too large');
+  let text;
+  try { text = await f.text(); } catch { return bad("Couldn't read that file"); }
+  const first = text.trim().split('\n', 1)[0].toLowerCase();
+  if (!first.includes('netscape') && !first.includes('http cookie file')) return bad('Not a Netscape cookies.txt file');
+  cookies = text;
+  $('fileOpt').textContent = 'cookies.txt ✓';
+  $('cookiesFile').value = '';
+  $('browser').value = 'file';
+  setStatus('ok', 'Cookies loaded');
+});
 $('paste').addEventListener('click', async () => {
   try {
     const t = (await navigator.clipboard.readText()).trim();
@@ -575,20 +600,43 @@ def is_public_host(host: str) -> bool:
     return bool(infos) and all(ipaddress.ip_address(i[4][0]).is_global for i in infos)
 
 
-def base_opts(browser: str) -> dict:
+COOKIE_MAX = 2_000_000  # ~2 MB is far beyond any real cookies.txt
+
+
+def base_opts(browser: str, cookiefile: str | None = None) -> dict:
     opts = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,   # a video inside a playlist link -> just that video
         "playlistend": 20,    # cap for real playlists / carousels
     }
-    if browser:
+    if cookiefile:
+        opts["cookiefile"] = cookiefile
+    elif browser:
         opts["cookiesfrombrowser"] = (browser,)
     return opts
 
 
+@contextmanager
+def cookie_file(cookies: str):
+    """Materialise an uploaded cookies.txt for yt-dlp, then delete it."""
+    path = None
+    try:
+        if cookies:
+            fd, path = tempfile.mkstemp(prefix="aim_with_purpose_cookies_", suffix=".txt")
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(cookies if cookies.endswith("\n") else cookies + "\n")
+        yield path
+    finally:
+        if path:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
 def read_request():
-    """Return (url, browser, quality, extras, error)."""
+    """Return (url, browser, quality, extras, cookies, error)."""
     data = request.get_json(silent=True) or {}
     url = (data.get("url") or "").strip()
     if url and "://" not in url:
@@ -597,6 +645,10 @@ def read_request():
     quality = (data.get("quality") or "best").strip().lower()
     raw = data.get("extras") or {}
     extras = {k: bool(raw.get(k)) for k in ("cover", "subs", "text")}
+    cookies = data.get("cookies") or ""
+    if not isinstance(cookies, str):
+        cookies = ""
+    cookies = cookies.strip()
 
     err = None
     if not site_for(url):
@@ -605,15 +657,24 @@ def read_request():
         err = "Unsupported browser"
     elif quality not in QUALITY_FORMATS:
         err = "Unsupported quality"
-    return url, browser, quality, extras, err
+    elif len(cookies) > COOKIE_MAX:
+        err = "Cookies file is too large"
+    elif cookies and "netscape" not in cookies.split("\n", 1)[0].lower() and \
+            "http cookie file" not in cookies.split("\n", 1)[0].lower():
+        err = "Not a Netscape cookies.txt file"
+    return url, browser, quality, extras, cookies, err
 
 
 def friendly(exc: Exception) -> str:
     msg = re.sub(r"\x1b\[[0-9;]*m", "", str(exc)).lower()
     if "ffmpeg" in msg:
         return "Needs ffmpeg installed"
-    if any(k in msg for k in ("log in", "login", "sign in", "private", "cookie", "not a bot", "captcha")):
-        return "Needs a login. Try the key menu"
+    if "dpapi" in msg or "failed to decrypt" in msg:
+        return "Chrome/Edge cookies are locked by Windows. Use Firefox, or import cookies.txt"
+    if "cookie" in msg and ("load" in msg or "read" in msg or "decode" in msg):
+        return "Couldn't read those cookies. Re-export cookies.txt"
+    if any(k in msg for k in ("log in", "login", "sign in", "private", "not a bot", "captcha")):
+        return "Needs a login. Import cookies.txt or reuse a browser login"
     return "Couldn't get that video"
 
 
@@ -650,17 +711,18 @@ def sites():
 
 @app.post("/info")
 def info():
-    url, browser, _, _, error = read_request()
+    url, browser, _, _, cookies, error = read_request()
     if error:
         return jsonify(error=error), 400
 
-    opts = base_opts(browser)
-    opts["skip_download"] = True
-    try:
-        with YoutubeDL(opts) as ydl:
-            meta = ydl.extract_info(url, download=False)
-    except Exception as e:
-        return jsonify(error=friendly(e)), 400
+    with cookie_file(cookies) as cookiefile:
+        opts = base_opts(browser, cookiefile)
+        opts["skip_download"] = True
+        try:
+            with YoutubeDL(opts) as ydl:
+                meta = ydl.extract_info(url, download=False)
+        except Exception as e:
+            return jsonify(error=friendly(e)), 400
 
     entries = [e for e in (meta.get("entries") or []) if e]
     first = entries[0] if entries else meta
@@ -675,37 +737,38 @@ def info():
 
 @app.post("/download")
 def download():
-    url, browser, quality, extras, error = read_request()
+    url, browser, quality, extras, cookies, error = read_request()
     if error:
         return jsonify(error=error), 400
 
     tmp = tempfile.mkdtemp(prefix="aim_with_purpose_")
     handed_off = False
     try:
-        opts = {
-            **base_opts(browser),
-            "outtmpl": os.path.join(tmp, "%(id)s.%(ext)s"),
-            "format": QUALITY_FORMATS[quality],
-        }
-        if quality in AUDIO_CODECS:
-            opts["postprocessors"] = [
-                {"key": "FFmpegExtractAudio", "preferredcodec": AUDIO_CODECS[quality], "preferredquality": "192"}
-            ]
-        else:
-            opts["merge_output_format"] = "mp4"
+        with cookie_file(cookies) as cookiefile:
+            opts = {
+                **base_opts(browser, cookiefile),
+                "outtmpl": os.path.join(tmp, "%(id)s.%(ext)s"),
+                "format": QUALITY_FORMATS[quality],
+            }
+            if quality in AUDIO_CODECS:
+                opts["postprocessors"] = [
+                    {"key": "FFmpegExtractAudio", "preferredcodec": AUDIO_CODECS[quality], "preferredquality": "192"}
+                ]
+            else:
+                opts["merge_output_format"] = "mp4"
 
-        if extras["cover"]:
-            opts["writethumbnail"] = True
-        if extras["subs"]:
-            opts.update(writesubtitles=True, writeautomaticsub=True, subtitleslangs=["en", "id"])
-        if extras["text"]:
-            opts["writedescription"] = True
+            if extras["cover"]:
+                opts["writethumbnail"] = True
+            if extras["subs"]:
+                opts.update(writesubtitles=True, writeautomaticsub=True, subtitleslangs=["en", "id"])
+            if extras["text"]:
+                opts["writedescription"] = True
 
-        try:
-            with YoutubeDL(opts) as ydl:
-                ydl.download([url])
-        except Exception as e:
-            return jsonify(error=friendly(e)), 400
+            try:
+                with YoutubeDL(opts) as ydl:
+                    ydl.download([url])
+            except Exception as e:
+                return jsonify(error=friendly(e)), 400
 
         files = sorted(
             f for f in os.listdir(tmp)
