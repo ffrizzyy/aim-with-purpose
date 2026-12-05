@@ -373,7 +373,7 @@ function setStatus(kind, msg) {
   el.className = kind || '';
   el.textContent = '';
   if (!kind) return;
-  const icon = {busy: 'i-loader', ok: 'i-check', err: 'i-alert'}[kind];
+  const icon = {busy: 'i-loader', ok: 'i-check', err: 'i-alert', hint: 'i-info'}[kind];
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('class', 'ico' + (kind === 'busy' ? ' spin' : ''));
   svg.setAttribute('aria-hidden', 'true');
@@ -487,8 +487,11 @@ document.querySelectorAll('[data-x]').forEach(c => c.addEventListener('click', (
 $('fetch').addEventListener('click', preview);
 $('go').addEventListener('click', save);
 $('browser').addEventListener('change', () => {
-  if ($('browser').value === 'file') { $('cookiesFile').click(); return; }
+  const b = $('browser').value;
+  if (b === 'file') { $('cookiesFile').click(); return; }
   cookies = ''; $('fileOpt').textContent = 'cookies.txt'; $('cookiesFile').value = '';
+  if (b === 'chrome' || b === 'edge') setStatus('hint', 'Windows may block this browser. If it fails, export cookies.txt');
+  else setStatus('');
 });
 $('cookiesFile').addEventListener('cancel', () => { $('browser').value = cookies ? 'file' : ''; });
 $('cookiesFile').addEventListener('change', async () => {
@@ -669,6 +672,8 @@ def friendly(exc: Exception) -> str:
     msg = re.sub(r"\x1b\[[0-9;]*m", "", str(exc)).lower()
     if "ffmpeg" in msg:
         return "Needs ffmpeg installed"
+    if "could not copy" in msg or "cookie database" in msg:
+        return "Can't read Edge/Chrome cookies. Export a cookies.txt file instead"
     if "dpapi" in msg or "failed to decrypt" in msg:
         return "Chrome/Edge cookies are locked by Windows. Use Firefox, or import cookies.txt"
     if "cookie" in msg and ("load" in msg or "read" in msg or "decode" in msg):

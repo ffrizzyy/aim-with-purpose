@@ -81,6 +81,18 @@ The key menu reads cookies from your browser; it cannot sign in for you.
 - **Chrome / Edge on Windows** encrypt cookies with App-Bound Encryption, which yt-dlp cannot decrypt. You'll see *"Chrome/Edge cookies are locked by Windows"*. Use Firefox instead, or:
 - **cookies.txt** — install a "Get cookies.txt LOCALLY"-style extension, export cookies for the site while signed in, then choose `cookies.txt` in the key menu and pick the file. It stays in memory and is written to a temporary file only for the request, then deleted.
 
+### Using Edge (Windows)
+
+Edge can't hand its cookies to yt-dlp on Windows: a running Edge locks its cookie database, and even after closing it, Windows App-Bound Encryption blocks decryption. The way around it is to let Edge export the cookies itself:
+
+1. In Edge, install a cookies.txt exporter — search the Edge Add-ons store for `cookies.txt`, or install *Get cookies.txt LOCALLY* from the Chrome Web Store (Edge supports Chrome extensions).
+2. Sign in to the site in Edge with the account that can see the post.
+3. Open the site, click the extension, and export in **Netscape** format.
+4. In the app's key menu choose **cookies.txt** and pick the exported file. Selecting Chrome or Edge afterwards clears it.
+5. Delete the export when you're done — it grants account access until the session expires. Re-export if the session is revoked.
+
+The app itself never stores the file; it lives in a temp file only while a request runs.
+
 ### Private Instagram posts
 
 A private account's posts are visible only to its approved followers (and the owner). The app can save one only when the cookies you give it belong to a session that can already see that post. It never asks for an Instagram password.

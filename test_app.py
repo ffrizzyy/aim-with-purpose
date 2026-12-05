@@ -123,6 +123,10 @@ class AppTests(unittest.TestCase):
             "Chrome/Edge cookies are locked by Windows",
             app.friendly(Exception("ERROR: Failed to decrypt with DPAPI")),
         )
+        self.assertIn(
+            "Export a cookies.txt file",
+            app.friendly(Exception("ERROR: Could not copy Chrome cookie database.")),
+        )
 
     def test_cookies_file_used_and_removed(self):
         cookies = (
