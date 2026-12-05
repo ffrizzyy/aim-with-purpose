@@ -1,2 +1,3 @@
+# Requires Python 3.11+ (current yt-dlp)
 flask>=3.0
 yt-dlp

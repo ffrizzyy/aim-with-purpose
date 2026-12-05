@@ -14,14 +14,14 @@ Built with [Flask](https://flask.palletsprojects.com/) and [yt-dlp](https://gith
 - **Extras** — optionally save the cover image, subtitles (English/Indonesian when available), and the post caption.
 - **Browser login support** — borrow cookies from Chrome, Firefox, Edge, or Safari for posts that require a login.
 - **Carousels and multi-file results** — automatically bundled into a single ZIP.
-- **Privacy-friendly** — binds to `127.0.0.1` only, keeps nothing after a download, and refuses to fetch thumbnails from private/non-public hosts.
+- **Privacy-friendly** — binds to `127.0.0.1` only, deletes its temporary files after each download, and only fetches thumbnails from public hosts.
 - **One-file app** — the entire front end (HTML/CSS/JS) is embedded in `app.py`.
 
 ## Requirements
 
 | Requirement | Notes |
 |---|---|
-| **Python 3.9+** | https://www.python.org/downloads/ |
+| **Python 3.11+** | https://www.python.org/downloads/ — required by current yt-dlp |
 | **ffmpeg** | https://ffmpeg.org/ — required for HD video+audio merging and MP3/M4A conversion |
 | **Internet access** | Downloads go directly from the source site to your machine |
 
@@ -138,7 +138,7 @@ Because the engine is yt-dlp, many other sites work too — add them to `SITES` 
 Notes:
 
 - Video output is merged to **MP4** (requires ffmpeg).
-- Playlist links download only the linked video; carousels/playlists are capped at **20 entries**.
+- Playlist links download only the linked video; multi-item posts and carousels are capped at **20 entries**.
 - A download that produces more than one file (carousel, or extras enabled) is returned as **`ffrizzy.zip`**.
 - Temp files are written to the OS temp directory and deleted immediately after the response.
 
@@ -267,14 +267,14 @@ Keep the host at `127.0.0.1` unless you deliberately want other devices on your 
 | `Couldn't get that video` / a site stopped working | Update the engine: `pip install -U yt-dlp`, then restart the app. |
 | Clipboard button does nothing | Allow clipboard access in the browser, or paste manually with `Ctrl+V`. |
 | Port 5000 already in use | Change `port=5000` near the bottom of `app.py`. |
-| App won't start | Run `pip install -r requirements.txt`; make sure Python 3.9+ is installed. |
+| App won't start | Run `pip install -r requirements.txt`; make sure Python 3.11+ is installed. |
 
 ## Privacy and security
 
 - The server binds to `127.0.0.1` only — it is not reachable from other machines on your network.
 - No telemetry, no external backend; traffic goes only between your machine and the source site.
 - Temporary downloads live in the OS temp folder and are removed after each request.
-- Thumbnail fetching validates the host resolves to a public IP (basic SSRF protection) and rejects non-image content.
+- Thumbnail fetching validates that the host resolves to a public IP, re-checks the final URL after redirects (basic SSRF protection), and rejects non-image content.
 - Browser cookies are used only to authenticate a download request and are not persisted by this app.
 
 ## Legal notice
@@ -288,7 +288,9 @@ aim-with-purpose/
 ├── app.py            # Flask server + embedded HTML/CSS/JS UI
 ├── requirements.txt  # Python dependencies
 ├── start.bat         # Windows launcher (installs deps, runs app)
-├── start.sh          # macOS/Linux launcher
+├── start.sh          # macOS/Linux launcher (executable)
+├── .gitignore        # Python/OS/editor ignores
+├── .gitattributes    # line-ending rules
 ├── README.md
 └── LICENSE
 ```

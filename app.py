@@ -15,7 +15,6 @@ Only download content you own or have permission to save.
 """
 
 import base64
-import io
 import ipaddress
 import os
 import re
@@ -36,6 +35,21 @@ except ImportError:
     raise SystemExit("yt-dlp is not installed. Run: pip install yt-dlp")
 
 app = Flask(__name__)
+
+CSP = (
+    "default-src 'none'; img-src data:; style-src 'unsafe-inline'; "
+    "script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; "
+    "form-action 'none'; frame-ancestors 'none'"
+)
+
+
+@app.after_request
+def security_headers(response):
+    response.headers.setdefault("Content-Security-Policy", CSP)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    return response
 
 PAGE = r"""<!doctype html>
 <html lang="en">
@@ -65,7 +79,7 @@ PAGE = r"""<!doctype html>
          stroke-linecap: round; stroke-linejoin: round; flex: none; }
   button { font: inherit; cursor: pointer; }
   button:disabled { opacity: .55; cursor: wait; }
-  button:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  button:focus-visible, select:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
   [hidden] { display: none !important; }
 
   /* glossy black surfaces */
@@ -100,7 +114,7 @@ PAGE = r"""<!doctype html>
     flex: 1; min-width: 0; height: 24px; max-height: 96px; resize: none; padding: 0; margin: 0;
     background: none; border: 0; outline: 0; color: #fff; font: inherit; font-size: 15px; line-height: 24px;
   }
-  textarea#url::placeholder { color: #66666f; }
+  textarea#url::placeholder { color: #80808a; }
   .tag { flex: none; max-width: 40%; padding: 4px 9px; border-radius: 999px; font-size: 11.5px; white-space: nowrap;
          overflow: hidden; text-overflow: ellipsis; color: #09090b; background: #fff; }
   .tag.bad { color: #ff9a9a; background: rgba(255,90,90,.14); }
@@ -125,7 +139,7 @@ PAGE = r"""<!doctype html>
     height: 58px; border-radius: 16px; color: #c9c9d0; font-size: 12px; letter-spacing: .02em;
   }
   .chip[aria-pressed="true"] { color: #09090b; background: #fff; border-color: #fff; box-shadow: none; }
-  .label { display: flex; align-items: center; gap: 8px; margin: 2px 2px -6px; font-size: 11.5px; color: #6f6f79; }
+  .label { display: flex; align-items: center; gap: 8px; margin: 2px 2px -6px; font-size: 11.5px; color: #8a8a95; }
   .label .ico { width: 14px; height: 14px; }
 
   /* preview */
@@ -161,12 +175,12 @@ PAGE = r"""<!doctype html>
   .works { font-size: 13px; color: #8d8d98; }
   .works .lead { display: block; margin-bottom: 14px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: #c9c9d0; }
   .grp { margin-bottom: 16px; }
-  .grp h3 { margin: 0 0 6px; font-size: 11.5px; font-weight: 500; color: #5f5f69; }
+  .grp h3 { margin: 0 0 6px; font-size: 11.5px; font-weight: 500; color: #8a8a95; }
   .grp div { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 4px 10px; }
   .s { line-height: 1.7; }
   .s.on { color: #fff; font-weight: 600; }
 
-  .note { display: flex; align-items: center; justify-content: center; gap: 7px; font-size: 11px; color: #5f5f69; }
+  .note { display: flex; align-items: center; justify-content: center; gap: 7px; font-size: 11px; color: #8a8a95; }
   .note .ico { width: 14px; height: 14px; }
 
   /* centered, highlighted title */
@@ -583,7 +597,7 @@ def friendly(exc: Exception) -> str:
     msg = re.sub(r"\x1b\[[0-9;]*m", "", str(exc)).lower()
     if "ffmpeg" in msg:
         return "Needs ffmpeg installed"
-    if "login" in msg or "private" in msg or "cookie" in msg:
+    if any(k in msg for k in ("log in", "login", "sign in", "private", "cookie", "not a bot", "captcha")):
         return "Needs a login. Try the key menu"
     return "Couldn't get that video"
 
@@ -597,6 +611,9 @@ def fetch_thumb(url):
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=8) as r:
+            final = urlparse(r.geturl())
+            if final.scheme != "https" or not is_public_host(final.hostname or ""):
+                return None
             ctype = r.headers.get_content_type()
             if not ctype.startswith("image/"):
                 return None
@@ -648,6 +665,7 @@ def download():
         return jsonify(error=error), 400
 
     tmp = tempfile.mkdtemp(prefix="ffrizzy_")
+    handed_off = False
     try:
         opts = {
             **base_opts(browser),
@@ -682,18 +700,39 @@ def download():
             return jsonify(error="Nothing found"), 404
 
         if len(files) == 1:
-            with open(os.path.join(tmp, files[0]), "rb") as fh:
-                buf = io.BytesIO(fh.read())
-            return send_file(buf, as_attachment=True, download_name=files[0])
+            path = os.path.join(tmp, files[0])
+            name, mimetype = files[0], None
+        else:  # several files (carousel or extras) -> zip
+            path = os.path.join(tmp, "ffrizzy.zip")
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as zf:
+                for f in files:
+                    zf.write(os.path.join(tmp, f), f)
+            name, mimetype = "ffrizzy.zip", "application/zip"
 
-        buf = io.BytesIO()  # several files (carousel or extras) -> zip
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
-            for f in files:
-                zf.write(os.path.join(tmp, f), f)
-        buf.seek(0)
-        return send_file(buf, as_attachment=True, download_name="ffrizzy.zip", mimetype="application/zip")
+        response = send_file(path, as_attachment=True, download_name=name, mimetype=mimetype)
+        if response.status_code not in (200, 206):
+            close = getattr(response.response, "close", None)
+            if close:
+                close()
+            return response
+
+        body = response.response
+
+        def stream():
+            try:
+                yield from body
+            finally:
+                close = getattr(body, "close", None)
+                if close:
+                    close()
+                shutil.rmtree(tmp, ignore_errors=True)
+
+        response.response = stream()
+        handed_off = True
+        return response
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        if not handed_off:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
