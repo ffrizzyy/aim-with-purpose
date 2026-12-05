@@ -1,0 +1,298 @@
+# Aim with Purpose
+
+A local video downloader for Instagram, TikTok, X, Reddit, YouTube, Facebook, and 20+ other sites. It runs entirely on your own computer — no accounts, no cloud service, no analytics.
+
+Built with [Flask](https://flask.palletsprojects.com/) and [yt-dlp](https://github.com/yt-dlp/yt-dlp), packaged as a single Python file with an embedded web UI.
+
+---
+
+## Features
+
+- **Paste one or many links** — process a whole list, one after another.
+- **Video or audio** — download video (up to best available, or 1080/720/480/360p) or extract audio as MP3/M4A.
+- **Preview first** — fetch the site, account, duration, and thumbnail before downloading.
+- **Extras** — optionally save the cover image, subtitles (English/Indonesian when available), and the post caption.
+- **Browser login support** — borrow cookies from Chrome, Firefox, Edge, or Safari for posts that require a login.
+- **Carousels and multi-file results** — automatically bundled into a single ZIP.
+- **Privacy-friendly** — binds to `127.0.0.1` only, keeps nothing after a download, and refuses to fetch thumbnails from private/non-public hosts.
+- **One-file app** — the entire front end (HTML/CSS/JS) is embedded in `app.py`.
+
+## Requirements
+
+| Requirement | Notes |
+|---|---|
+| **Python 3.9+** | https://www.python.org/downloads/ |
+| **ffmpeg** | https://ffmpeg.org/ — required for HD video+audio merging and MP3/M4A conversion |
+| **Internet access** | Downloads go directly from the source site to your machine |
+
+Python packages (installed automatically by the start scripts):
+
+```
+flask>=3.0
+yt-dlp
+```
+
+## Quick start
+
+### Windows
+
+Double-click **`start.bat`** — it installs dependencies and launches the app.
+
+### macOS / Linux
+
+```bash
+chmod +x start.sh
+./start.sh
+```
+
+### Manual
+
+```bash
+pip install -r requirements.txt
+python app.py
+```
+
+The app opens **http://127.0.0.1:5000** in your browser automatically.
+
+> Make sure `ffmpeg` is installed and on your `PATH`, otherwise HD merging and MP3/M4A conversion will fail.
+
+## Usage
+
+1. **Paste a link** into the field (or several links, one per line).
+2. Press **Enter** or the **→** button to **preview** the post.
+3. Choose **Video** or **Audio** and pick a quality/format.
+4. Optionally enable **Cover**, **Subs**, or **Caption**.
+5. If the post needs a login, pick your browser in the **key menu** (you must already be logged in there).
+6. Click **Download**. Multiple files are delivered as `ffrizzy.zip`.
+
+Browsers may ask permission to download multiple files when you process a long list — allow it.
+
+## Supported sites
+
+Subdomains match automatically (for example, `www.` and `m.` variants). This list comes from the `SITES` dictionary in `app.py`.
+
+### Social
+
+Instagram, TikTok, X (Twitter), Threads, Bluesky, Facebook, Snapchat, Reddit, Pinterest, LinkedIn, Tumblr
+
+### Video
+
+YouTube, Vimeo, Dailymotion, Twitch, Kick, Rumble, Odysee, Bilibili, Streamable
+
+### Audio
+
+SoundCloud, Bandcamp, Mixcloud
+
+### More
+
+Weibo, VK, OK, Imgur, 9GAG
+
+### Domains
+
+| Site | Domains |
+|---|---|
+| Instagram | `instagram.com` |
+| TikTok | `tiktok.com` |
+| X | `x.com`, `twitter.com` |
+| Reddit | `reddit.com`, `redd.it` |
+| YouTube | `youtube.com`, `youtu.be` |
+| Facebook | `facebook.com`, `fb.watch` |
+| Threads | `threads.net`, `threads.com` |
+| Bluesky | `bsky.app` |
+| Snapchat | `snapchat.com` |
+| Pinterest | `pinterest.com`, `pin.it` |
+| LinkedIn | `linkedin.com` |
+| Tumblr | `tumblr.com` |
+| Vimeo | `vimeo.com` |
+| Dailymotion | `dailymotion.com`, `dai.ly` |
+| Twitch | `twitch.tv` |
+| Kick | `kick.com` |
+| Rumble | `rumble.com` |
+| Odysee | `odysee.com` |
+| Bilibili | `bilibili.com`, `b23.tv` |
+| Weibo | `weibo.com` |
+| VK | `vk.com` |
+| OK | `ok.ru` |
+| SoundCloud | `soundcloud.com` |
+| Bandcamp | `bandcamp.com` |
+| Mixcloud | `mixcloud.com` |
+| Streamable | `streamable.com` |
+| Imgur | `imgur.com` |
+| 9GAG | `9gag.com` |
+
+Because the engine is yt-dlp, many other sites work too — add them to `SITES` to enable them in the UI.
+
+## Download options
+
+| Option | Values | Behavior |
+|---|---|---|
+| Quality | `best` | Best video + best audio |
+| | `1080`, `720`, `480`, `360` | Cap height, then merge with best audio |
+| | `mp3` | Best audio converted to MP3 (192 kbps) |
+| | `m4a` | Best M4A audio |
+| Extras | `cover` | Saves the thumbnail/cover image |
+| | `subs` | Saves subtitles + auto-captions (`en`, `id`) |
+| | `text` | Saves the post caption/description |
+| Browser | `off`, `chrome`, `firefox`, `edge`, `safari` | Reads cookies for login-gated posts |
+
+Notes:
+
+- Video output is merged to **MP4** (requires ffmpeg).
+- Playlist links download only the linked video; carousels/playlists are capped at **20 entries**.
+- A download that produces more than one file (carousel, or extras enabled) is returned as **`ffrizzy.zip`**.
+- Temp files are written to the OS temp directory and deleted immediately after the response.
+
+## How it works
+
+```
+Browser (embedded UI)
+   │  POST /info or /download (JSON)
+   ▼
+Flask app (127.0.0.1:5000)
+   │  yt-dlp extracts/downloads into a temp dir
+   ▼
+Source site (Instagram, YouTube, …)
+   │  file(s)
+   ▼
+Flask streams the file back (or zips multiple files)
+   ▼
+Browser saves it to your Downloads folder
+```
+
+- The UI sends the link, chosen quality, extras, and optional browser name to the local server.
+- The server validates the URL against the supported-domain list and the option values before invoking yt-dlp.
+- For previews, the thumbnail is downloaded server-side (many sites block hotlinking) and returned as a data URI. Only public hosts are fetched, and the response is capped at 3 MB.
+- Cookies, when selected, are read from your local browser by yt-dlp for that request only and are never stored by the app.
+
+## API reference
+
+The local server exposes four endpoints. All request/response bodies are JSON unless noted.
+
+### `GET /`
+
+Returns the single-page UI (HTML).
+
+### `GET /sites`
+
+Returns the supported sites grouped for display.
+
+```json
+[
+  {
+    "group": "Social",
+    "sites": [
+      { "name": "Instagram", "domains": ["instagram.com"] }
+    ]
+  }
+]
+```
+
+### `POST /info`
+
+Fetch metadata for a link without downloading.
+
+Request:
+
+```json
+{
+  "url": "https://www.instagram.com/p/...",
+  "browser": "",
+  "quality": "best",
+  "extras": { "cover": false, "subs": false, "text": false }
+}
+```
+
+Response `200`:
+
+```json
+{
+  "site": "Instagram",
+  "uploader": "account_name",
+  "duration": 42.5,
+  "count": 1,
+  "thumb": "data:image/jpeg;base64,..."
+}
+```
+
+Errors: `400` with `{ "error": "Link not supported" }` (also `Unsupported browser`, `Unsupported quality`, or a friendly extraction error).
+
+### `POST /download`
+
+Download a link using the same request body as `/info`.
+
+Response:
+
+- `200` — attachment. A single file keeps its original name; multiple files are returned as `ffrizzy.zip` (`application/zip`).
+- `400` — `{ "error": "..." }` for invalid input or a failed download.
+- `404` — `{ "error": "Nothing found" }` if yt-dlp produced no files.
+
+Error messages are intentionally friendly: `Needs ffmpeg installed`, `Needs a login. Try the key menu`, `Couldn't get that video`.
+
+## Configuration
+
+All configuration lives at the top of `app.py`.
+
+### Add a supported site
+
+```python
+SITES = {
+    # existing entries...
+    "example.com": "Example",
+}
+```
+
+Subdomains match automatically. To control where it appears in the "Works with" list, add the label to a group in `GROUPS`; unlisted labels fall under **More**.
+
+### Change the port or host
+
+At the bottom of `app.py`:
+
+```python
+URL = "http://127.0.0.1:5000"
+app.run(host="127.0.0.1", port=5000, debug=False)
+```
+
+Keep the host at `127.0.0.1` unless you deliberately want other devices on your network to reach it.
+
+### Playlist cap
+
+`base_opts()` sets `playlistend: 20`. Adjust it if you need more entries per link.
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `Needs ffmpeg installed` | Install ffmpeg and ensure `ffmpeg` is on your `PATH`; restart the terminal. |
+| `Needs a login. Try the key menu` | Select the browser where you are logged in; if cookie extraction fails, close that browser and try again. |
+| `Couldn't get that video` / a site stopped working | Update the engine: `pip install -U yt-dlp`, then restart the app. |
+| Clipboard button does nothing | Allow clipboard access in the browser, or paste manually with `Ctrl+V`. |
+| Port 5000 already in use | Change `port=5000` near the bottom of `app.py`. |
+| App won't start | Run `pip install -r requirements.txt`; make sure Python 3.9+ is installed. |
+
+## Privacy and security
+
+- The server binds to `127.0.0.1` only — it is not reachable from other machines on your network.
+- No telemetry, no external backend; traffic goes only between your machine and the source site.
+- Temporary downloads live in the OS temp folder and are removed after each request.
+- Thumbnail fetching validates the host resolves to a public IP (basic SSRF protection) and rejects non-image content.
+- Browser cookies are used only to authenticate a download request and are not persisted by this app.
+
+## Legal notice
+
+This tool is for saving content you **own** or have **permission** to save. Respect each platform's terms of service and applicable copyright law. The authors take no responsibility for misuse.
+
+## Project structure
+
+```
+aim-with-purpose/
+├── app.py            # Flask server + embedded HTML/CSS/JS UI
+├── requirements.txt  # Python dependencies
+├── start.bat         # Windows launcher (installs deps, runs app)
+├── start.sh          # macOS/Linux launcher
+├── README.md
+└── LICENSE
+```
+
+## License
+
+[MIT](LICENSE) © 2026 ffrizzy
