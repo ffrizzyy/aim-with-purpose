@@ -19,6 +19,10 @@ class FakeYDL:
         cookiefile = opts.get("cookiefile")
         LAST["cookiefile"] = cookiefile
         LAST["cookie_exists"] = bool(cookiefile) and os.path.exists(cookiefile)
+        LAST["cookie_text"] = None
+        if LAST["cookie_exists"]:
+            with open(cookiefile, encoding="utf-8") as fh:
+                LAST["cookie_text"] = fh.read()
         LAST["cookies_from_browser"] = opts.get("cookiesfrombrowser")
         LAST["ydl"] = self
         self.tmp = os.path.dirname(opts["outtmpl"]) if "outtmpl" in opts else None
@@ -153,9 +157,25 @@ class AppTests(unittest.TestCase):
         self.assertFalse(os.path.exists(LAST["cookiefile"]))
         r.close()
 
+    def test_cookie_header_is_converted(self):
+        header = "Cookie: sessionid=abc; csrftoken=def=ghi; empty="
+        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            r = self.client.post(
+                "/info",
+                json={"url": "https://www.instagram.com/p/abc/", "cookies": header},
+            )
+        self.assertEqual(r.status_code, 200)
+        text = LAST["cookie_text"]
+        self.assertTrue(text.startswith("# Netscape HTTP Cookie File"))
+        self.assertIn(".instagram.com\tTRUE\t/\tTRUE\t2147483647\tsessionid\tabc", text)
+        self.assertIn("\tcsrftoken\tdef=ghi", text)
+        self.assertIn("\tempty\t", text)
+        self.assertFalse(os.path.exists(LAST["cookiefile"]))
+
     def test_cookie_validation(self):
         cases = [
-            ({"url": "https://x.com/a", "cookies": "not a cookie file"}, "Not a Netscape cookies.txt file"),
+            ({"url": "https://x.com/a", "cookies": "not a cookie file"},
+             "Not a cookies.txt file or Cookie header"),
             ({"url": "https://x.com/a", "cookies": "# Netscape HTTP Cookie File\n" + "x" * 2_000_001},
              "Cookies file is too large"),
         ]

@@ -171,7 +171,7 @@ PAGE = r"""<!doctype html>
 
   /* action row */
   .row { display: flex; gap: 10px; }
-  .sel { position: relative; display: flex; align-items: center; width: 124px; flex: none; color: #c9c9d0; }
+  .sel { position: relative; display: flex; align-items: center; width: 148px; flex: none; color: #c9c9d0; }
   .sel .ico { position: absolute; left: 14px; pointer-events: none; }
   select { appearance: none; -webkit-appearance: none; width: 100%; height: 54px; padding: 0 10px 0 42px;
            border-radius: 18px; color: #f0f0f3; font-size: 14px; }
@@ -179,6 +179,17 @@ PAGE = r"""<!doctype html>
   .go { flex: 1; height: 54px; display: flex; align-items: center; justify-content: center; gap: 10px;
         border: 0; border-radius: 18px; font-size: 16px; font-weight: 600; color: #09090b; background: #fff; }
   .go:hover:not(:disabled) { background: #e9e9ec; }
+  .paste { padding: 12px 14px; border-radius: 18px; }
+  .paste[hidden] { display: none; }
+  .paste .hint { margin-bottom: 6px; font-size: 12.5px; line-height: 1.4; color: #8a8a95; }
+  .paste textarea { display: block; width: 100%; height: 72px; resize: vertical; padding: 0; border: 0; outline: 0;
+                    background: transparent; color: #f0f0f3; font: 12.5px/1.5 ui-monospace, Consolas, monospace;
+                    overflow-wrap: anywhere; }
+  .paste textarea::placeholder { color: #80808a; }
+  .pasteRow { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+  .pasteRow button { height: 34px; padding: 0 14px; border: 0; border-radius: 11px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  #pasteCancel { color: #d0d0d6; background: #1c1c22; }
+  #pasteLoad { color: #09090b; background: #fff; }
 
   #status { display: flex; align-items: center; gap: 8px; min-height: 22px; font-size: 13.5px; color: #9b9ba6; }
   #status.ok { color: #7ee0a1; }
@@ -225,7 +236,7 @@ PAGE = r"""<!doctype html>
   }
   @media (max-width: 380px) {
     .chip { height: 52px; font-size: 11px; }
-    .sel { width: 112px; }
+    .sel { width: 124px; }
     .logo { width: 44px; left: 18px; top: 18px; }
   }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
@@ -309,7 +320,7 @@ PAGE = r"""<!doctype html>
   </div>
 
   <div class="row">
-    <label class="sel" title="Reuse a browser you're logged in to, or load a cookies.txt export">
+    <label class="sel" title="Reuse a browser you're logged in to, load a cookies.txt export, or paste a DevTools Cookie header">
       <svg class="ico" aria-hidden="true"><use href="#i-key"/></svg>
       <select id="browser" class="gloss" aria-label="Browser cookies">
         <option value="">Off</option>
@@ -318,10 +329,20 @@ PAGE = r"""<!doctype html>
         <option value="edge">Edge</option>
         <option value="safari">Safari</option>
         <option value="file" id="fileOpt">cookies.txt</option>
+        <option value="paste" id="pasteOpt">Paste…</option>
       </select>
     </label>
     <input type="file" id="cookiesFile" accept=".txt,text/plain" hidden>
     <button id="go" class="go"><svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>Download</button>
+  </div>
+
+  <div id="pasteBox" class="paste gloss" hidden>
+    <div class="hint">Paste the <b>Cookie</b> request header from DevTools (Network → the page request → Request Headers), or cookies.txt text.</div>
+    <textarea id="pasteText" rows="3" spellcheck="false" placeholder="Cookie: sessionid=…; csrftoken=…"></textarea>
+    <div class="pasteRow">
+      <button id="pasteCancel" type="button">Cancel</button>
+      <button id="pasteLoad" type="button">Load cookies</button>
+    </div>
   </div>
 
   <div id="status" role="status"></div>
@@ -364,8 +385,8 @@ const saveBlob = (blob, name) => {
 const getLinks = () => $('url').value.split(/\s+/).filter(Boolean);
 const fmt = s => { if (!s) return '–'; s = Math.round(s); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 const busy = on => { $('go').disabled = on; $('fetch').disabled = on; };
-let cookies = '';
-const browserValue = () => ($('browser').value === 'file' ? '' : $('browser').value);
+let cookies = '', cookieSource = '';
+const browserValue = () => (['file', 'paste'].includes($('browser').value) ? '' : $('browser').value);
 const opts = url => ({url, browser: browserValue(), quality, extras, cookies});
 
 function setStatus(kind, msg) {
@@ -488,25 +509,46 @@ $('fetch').addEventListener('click', preview);
 $('go').addEventListener('click', save);
 $('browser').addEventListener('change', () => {
   const b = $('browser').value;
+  $('pasteBox').hidden = true;
   if (b === 'file') { $('cookiesFile').click(); return; }
-  cookies = ''; $('fileOpt').textContent = 'cookies.txt'; $('cookiesFile').value = '';
-  if (b === 'chrome' || b === 'edge') setStatus('hint', 'Windows may block this browser. If it fails, export cookies.txt');
+  if (b === 'paste') { $('pasteBox').hidden = false; $('pasteText').focus(); return; }
+  cookies = ''; cookieSource = ''; $('fileOpt').textContent = 'cookies.txt'; $('pasteOpt').textContent = 'Paste…';
+  $('cookiesFile').value = '';
+  if (b === 'chrome' || b === 'edge') setStatus('hint', 'Windows may block this browser. If it fails, export or paste cookies');
   else setStatus('');
 });
-$('cookiesFile').addEventListener('cancel', () => { $('browser').value = cookies ? 'file' : ''; });
+$('cookiesFile').addEventListener('cancel', () => { $('browser').value = cookieSource; });
 $('cookiesFile').addEventListener('change', async () => {
   const f = $('cookiesFile').files[0];
-  if (!f) { $('browser').value = cookies ? 'file' : ''; return; }
-  const bad = msg => { cookies = ''; $('browser').value = ''; $('cookiesFile').value = ''; setStatus('err', msg); };
+  if (!f) { $('browser').value = cookieSource; return; }
+  const bad = msg => {
+    cookies = ''; cookieSource = ''; $('browser').value = ''; $('cookiesFile').value = '';
+    $('fileOpt').textContent = 'cookies.txt'; $('pasteOpt').textContent = 'Paste…';
+    setStatus('err', msg);
+  };
   if (f.size > 2000000) return bad('Cookies file is too large');
   let text;
   try { text = await f.text(); } catch { return bad("Couldn't read that file"); }
   const first = text.trim().split('\n', 1)[0].toLowerCase();
   if (!first.includes('netscape') && !first.includes('http cookie file')) return bad('Not a Netscape cookies.txt file');
-  cookies = text;
+  cookies = text; cookieSource = 'file';
   $('fileOpt').textContent = 'cookies.txt ✓';
   $('cookiesFile').value = '';
   $('browser').value = 'file';
+  setStatus('ok', 'Cookies loaded');
+});
+$('pasteCancel').addEventListener('click', () => {
+  $('pasteBox').hidden = true;
+  $('browser').value = cookieSource;
+  setStatus('');
+});
+$('pasteLoad').addEventListener('click', () => {
+  const text = $('pasteText').value.trim();
+  if (!text) return setStatus('err', 'Paste a Cookie header or cookies.txt text');
+  cookies = text; cookieSource = 'paste';
+  $('pasteOpt').textContent = 'Pasted ✓';
+  $('pasteBox').hidden = true;
+  $('browser').value = 'paste';
   setStatus('ok', 'Cookies loaded');
 });
 $('paste').addEventListener('click', async () => {
@@ -576,6 +618,38 @@ def site_for(url: str):
         if host == domain or host.endswith("." + domain):
             return label
     return None
+
+
+def matched_domain(url: str):
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return None
+    for domain in SITES:
+        if host == domain or host.endswith("." + domain):
+            return domain
+    return None
+
+
+COOKIE_PREFIX = re.compile(r"^\s*cookie\s*:\s*", re.I)
+
+
+def header_to_netscape(raw: str, domain: str):
+    """Convert a DevTools 'Cookie:' header value into cookies.txt text."""
+    rows = []
+    for part in COOKIE_PREFIX.sub("", raw.strip()).split(";"):
+        if "=" not in part:
+            continue
+        name, value = part.split("=", 1)
+        name = re.sub(r"[\t\r\n]", "", name.strip())
+        value = re.sub(r"[\t\r\n]", "", value.strip().strip('"'))
+        if name:
+            rows.append((name, value))
+    if not rows:
+        return None
+    lines = ["# Netscape HTTP Cookie File"]
+    lines += [f".{domain}\tTRUE\t/\tTRUE\t2147483647\t{n}\t{v}" for n, v in rows]
+    return "\n".join(lines) + "\n"
 
 
 def site_list():
@@ -662,9 +736,18 @@ def read_request():
         err = "Unsupported quality"
     elif len(cookies) > COOKIE_MAX:
         err = "Cookies file is too large"
-    elif cookies and "netscape" not in cookies.split("\n", 1)[0].lower() and \
-            "http cookie file" not in cookies.split("\n", 1)[0].lower():
-        err = "Not a Netscape cookies.txt file"
+    elif cookies:
+        first = cookies.split("\n", 1)[0].lower()
+        if "netscape" not in first and "http cookie file" not in first:
+            converted = (
+                header_to_netscape(cookies, matched_domain(url))
+                if "\n" not in cookies and "\t" not in cookies and "=" in cookies
+                else None
+            )
+            if converted:
+                cookies = converted
+            else:
+                err = "Not a cookies.txt file or Cookie header"
     return url, browser, quality, extras, cookies, err
 
 

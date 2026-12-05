@@ -80,6 +80,7 @@ The key menu reads cookies from your browser; it cannot sign in for you.
 - **Firefox** works well on all platforms — sign in there, then pick Firefox in the menu.
 - **Chrome / Edge on Windows** encrypt cookies with App-Bound Encryption, which yt-dlp cannot decrypt. You'll see *"Chrome/Edge cookies are locked by Windows"*. Use Firefox instead, or:
 - **cookies.txt** — install a "Get cookies.txt LOCALLY"-style extension, export cookies for the site while signed in, then choose `cookies.txt` in the key menu and pick the file. It stays in memory and is written to a temporary file only for the request, then deleted.
+- **Paste…** — no extension needed: copy the `cookie:` request header from your browser's DevTools and paste it into the menu (see "No extension" below).
 
 ### Using Edge (Windows)
 
@@ -92,6 +93,19 @@ Edge can't hand its cookies to yt-dlp on Windows: a running Edge locks its cooki
 5. Delete the export when you're done — it grants account access until the session expires. Re-export if the session is revoked.
 
 The app itself never stores the file; it lives in a temp file only while a request runs.
+
+### No extension: paste the Cookie header
+
+You can skip extensions entirely and let the browser show you its own cookies. This works in Edge, Chrome, or any browser:
+
+1. Sign in and open the post's page — for a private account, use an account that follows it.
+2. Press **F12** → **Network**, then reload the page.
+3. Click the first request for the site (the page document), open **Request Headers**, and copy the whole `cookie:` value.
+4. In the app's key menu choose **Paste…**, paste the header, and click **Load cookies**.
+
+The app converts the header to cookie-file format using the domain of the link you paste, so copy it from the same site you're downloading from. The text goes only to `127.0.0.1` and its temp file is deleted after the request — but it is as sensitive as a password until the session expires.
+
+If the Network list is empty, keep DevTools open and reload; enable **Preserve log** when the page redirects.
 
 ### Private Instagram posts
 
