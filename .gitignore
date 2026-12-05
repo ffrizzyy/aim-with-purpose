@@ -18,3 +18,9 @@ Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+
+# PyInstaller
+build/
+dist/
+*.spec
+

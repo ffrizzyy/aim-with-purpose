@@ -1452,7 +1452,8 @@ if __name__ == "__main__":
     URL = "http://127.0.0.1:5000"
     print(f"Aim with Purpose is running at {URL}  (close the tab to stop)")
     threading.Thread(target=reap_tabs, daemon=True).start()
-    threading.Timer(1.0, lambda: webbrowser.open(URL)).start()
+    if not os.environ.get("AWP_NO_BROWSER"):
+        threading.Timer(1.0, lambda: webbrowser.open(URL)).start()
     try:
         app.run(host="127.0.0.1", port=5000, debug=False, threaded=True)
     finally:

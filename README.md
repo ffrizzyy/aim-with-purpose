@@ -10,6 +10,15 @@ Built by **ffrizzy** with [Flask](https://flask.palletsprojects.com/) and [yt-dl
 
 ---
 
+## Download for Windows
+
+Get the latest **Aim-with-Purpose.exe** from the [Releases page](https://github.com/ffrizzyy/aim-with-purpose/releases/latest) and double-click it. No Python install is needed.
+
+- Windows 10/11, 64-bit.
+- The build is unsigned, so SmartScreen may say *"Windows protected your PC"* — choose **More info → Run anyway**.
+- **ffmpeg** must still be installed and on your `PATH` for HD video+audio merging and MP3/M4A conversion.
+- yt-dlp is bundled at build time; if a site stops working, grab the latest release (or run from source and update yt-dlp).
+
 ## Features
 
 - **Paste one or many links** — process a whole list, one after another.
@@ -21,17 +30,20 @@ Built by **ffrizzy** with [Flask](https://flask.palletsprojects.com/) and [yt-dl
 - **Carousels and multi-file results** — automatically bundled into a single ZIP.
 - **Privacy-friendly** — binds to `127.0.0.1` only, deletes its temporary files after each download, and only fetches thumbnails from public hosts.
 - **Stops with the tab** — close the last tab and the server shuts down within a few seconds, closing any Edge window it opened.
+- **Windows .exe** — a self-contained build for Windows 10/11: double-click and the UI opens. Nothing to install but ffmpeg.
 - **One-file app** — the entire front end (HTML/CSS/JS) is embedded in `app.py`.
 
 ## Requirements
 
+Using the Windows `.exe`? You only need **ffmpeg** and an Internet connection — Python and the app's packages are bundled.
+
 | Requirement | Notes |
 |---|---|
-| **Python 3.11+** | https://www.python.org/downloads/ — required by current yt-dlp |
+| **Python 3.11+** | Only when running from source — https://www.python.org/downloads/ — required by current yt-dlp |
 | **ffmpeg** | https://ffmpeg.org/ — required for HD video+audio merging and MP3/M4A conversion |
 | **Internet access** | Downloads go directly from the source site to your machine |
 
-Python packages (installed automatically by the start scripts):
+Python packages used by the source app (installed automatically by the start scripts):
 
 ```
 flask>=3.1,<4
@@ -43,7 +55,11 @@ Flask is capped below 4.0 so majors can't break the app silently. yt-dlp is inte
 
 ## Quick start
 
-### Windows
+### Windows app (.exe)
+
+Download **`Aim-with-Purpose.exe`** from the [latest release](https://github.com/ffrizzyy/aim-with-purpose/releases/latest) and double-click it. SmartScreen may warn because the build is unsigned — choose **More info → Run anyway**. Add `ffmpeg.exe` to your `PATH` first if you want HD video or MP3/M4A output.
+
+### Windows (from source)
 
 Double-click **`start.bat`** — it installs dependencies and launches the app.
 
@@ -76,7 +92,7 @@ The app opens **http://127.0.0.1:5000** in your browser automatically, and stops
 
 Browsers may ask permission to download multiple files when you process a long list — allow it.
 
-The app lives only as long as its tab: closing the last open tab stops the server (and any Edge window it opened) after a few seconds. Reloading is fine — a reload registers the new page immediately. To start again, run `start.bat` / `start.sh`.
+The app lives only as long as its tab: closing the last open tab stops the server (and any Edge window it opened) after a few seconds. Reloading is fine — a reload registers the new page immediately. To start again, run `start.bat` / `start.sh` or the .exe.
 
 The controls share one system: **Video/Audio** switches the **Quality** dropdown between video resolutions and audio formats; **Cover / Subs / Caption** are checkboxes; the **key menu** is the same dropdown component and controls session cookies.
 
@@ -381,9 +397,28 @@ Keep the host at `127.0.0.1` unless you deliberately want other devices on your 
 | `Not a Netscape cookies.txt file` | Export the file in Netscape format ("Get cookies.txt LOCALLY" extensions do this by default). |
 | `Couldn't get that video` / a site stopped working | Update the engine: `pip install -U yt-dlp`, then restart the app. |
 | Clipboard button does nothing | Allow clipboard access in the browser, or paste manually with `Ctrl+V`. |
-| App disappears after I close the tab | Intended — closing the last tab stops the server and any Edge window it opened. Run `start.bat` / `start.sh` to open it again. |
-| Port 5000 already in use | Change `port=5000` near the bottom of `app.py`. |
-| App won't start | Run `pip install -r requirements.txt`; make sure Python 3.11+ is installed. |
+| App disappears after I close the tab | Intended — closing the last tab stops the server and any Edge window it opened. Run `start.bat` / `start.sh` (or the .exe) to open it again. |
+| SmartScreen says "Windows protected your PC" | The .exe is unsigned. Choose **More info → Run anyway**, or build it yourself with `build_exe.bat`. |
+| A site stopped working in the .exe | The exe bundles yt-dlp at build time. Download the latest release, or run from source and `pip install -U yt-dlp`. |
+| Port 5000 already in use | Change `port=5000` near the bottom of `app.py` (source), or close the other copy of the app. |
+| App won't start | From source, run `pip install -r requirements.txt` and make sure Python 3.11+ is installed. For the .exe, make sure port 5000 is free and try again. |
+
+## Building the Windows .exe
+
+[PyInstaller](https://pyinstaller.org/) bundles the server, yt-dlp, and websocket-client into one executable. On Windows, run:
+
+```bat
+build_exe.bat
+```
+
+Or run the steps yourself:
+
+```bat
+pip install -r requirements.txt -r requirements-build.txt
+pyinstaller --noconfirm --clean --onefile --console --name "Aim with Purpose" --icon packaging\awp.ico --version-file packaging\version_info.txt --collect-all yt_dlp app.py
+```
+
+The result is `dist\Aim with Purpose.exe` (about 24 MB). It includes the yt-dlp version installed at build time, so rebuild or ship a new release when a site's extractor changes. Set `AWP_NO_BROWSER=1` to start the server without opening a browser.
 
 ## Testing
 
@@ -416,18 +451,23 @@ This tool is for saving content you **own** or have **permission** to save. Resp
 
 ```
 aim-with-purpose/
-├── app.py            # Flask server + embedded HTML/CSS/JS UI
-├── requirements.txt  # Python dependencies
-├── start.bat         # Windows launcher (installs deps, runs app)
-├── start.sh          # macOS/Linux launcher (executable)
-├── test_app.py       # offline smoke tests (unittest)
+├── app.py                  # Flask server + embedded HTML/CSS/JS UI
+├── build_exe.bat           # builds the Windows .exe with PyInstaller
+├── packaging/
+│   ├── awp.ico             # app icon for the .exe
+│   └── version_info.txt    # Windows file version metadata
+├── requirements.txt        # runtime dependencies
+├── requirements-build.txt  # PyInstaller (build only)
+├── start.bat               # Windows launcher (installs deps, runs app)
+├── start.sh                # macOS/Linux launcher (executable)
+├── test_app.py             # offline smoke tests (unittest)
 ├── docs/
-│   └── preview.png   # interface screenshot
+│   └── preview.png         # interface screenshot
 ├── .github/
 │   └── workflows/
-│       └── tests.yml # CI: unittest on Python 3.11–3.14
-├── .gitignore        # Python/OS/editor ignores
-├── .gitattributes    # line-ending rules
+│       └── tests.yml       # CI: unittest on Python 3.11–3.14
+├── .gitignore              # Python/OS/editor/build ignores
+├── .gitattributes          # line-ending rules
 ├── README.md
 └── LICENSE
 ```
