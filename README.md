@@ -16,7 +16,7 @@ Built by **ffrizzy** with [Flask](https://flask.palletsprojects.com/) and [yt-dl
 - **Video or audio** — download video (up to best available, or 1080/720/480/360p) or extract audio as MP3/M4A.
 - **Preview first** — fetch the site, account, duration, and thumbnail before downloading.
 - **Extras** — optionally save the cover image, subtitles (English/Indonesian when available), and the post caption.
-- **Session cookies** — reuse a browser you're already logged into, or import a `cookies.txt` export for login-only posts. On Windows, Chrome/Edge cookies are encrypted with App-Bound Encryption, so Firefox or a file export is the reliable route.
+- **Session cookies** — reuse a browser you're already logged into, or import a `cookies.txt` export for login-only posts, including **private Instagram accounts you follow**. On Windows, Chrome/Edge cookies are encrypted with App-Bound Encryption, so Firefox or a file export is the reliable route.
 - **Carousels and multi-file results** — automatically bundled into a single ZIP.
 - **Privacy-friendly** — binds to `127.0.0.1` only, deletes its temporary files after each download, and only fetches thumbnails from public hosts.
 - **One-file app** — the entire front end (HTML/CSS/JS) is embedded in `app.py`.
@@ -80,6 +80,23 @@ The key menu reads cookies from your browser; it cannot sign in for you.
 - **Firefox** works well on all platforms — sign in there, then pick Firefox in the menu.
 - **Chrome / Edge on Windows** encrypt cookies with App-Bound Encryption, which yt-dlp cannot decrypt. You'll see *"Chrome/Edge cookies are locked by Windows"*. Use Firefox instead, or:
 - **cookies.txt** — install a "Get cookies.txt LOCALLY"-style extension, export cookies for the site while signed in, then choose `cookies.txt` in the key menu and pick the file. It stays in memory and is written to a temporary file only for the request, then deleted.
+
+### Private Instagram posts
+
+A private account's posts are visible only to its approved followers (and the owner). The app can save one only when the cookies you give it belong to a session that can already see that post. It never asks for an Instagram password.
+
+1. Sign in to Instagram **in Firefox**, using an account that follows the private account.
+2. In the key menu, choose **Firefox** — selecting a browser clears any imported `cookies.txt`.
+3. Paste the post or reel URL, preview, then download.
+
+If it still reports a login problem:
+
+- Confirm the signed-in account follows the private account, or is its owner.
+- Open `instagram.com` in that browser and clear any "suspicious login" or challenge prompt.
+- Chrome/Edge cookie decryption is blocked on Windows — use Firefox, or export an `instagram.com` `cookies.txt` and import it.
+- Instagram rate-limits aggressively; wait a few minutes before retrying.
+
+Only save posts you have permission to save.
 
 ## Supported sites
 
