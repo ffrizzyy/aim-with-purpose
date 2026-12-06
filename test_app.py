@@ -80,6 +80,8 @@ class AppTests(unittest.TestCase):
         self.client = app.app.test_client()
         with app.TABS_LOCK:
             app.TABS.clear()
+        with app.EXT_LOCK:
+            app.EXT_JOBS.clear()
         app.STOP_AT = None
         app.TABS_SEEN = False
 
@@ -225,6 +227,54 @@ class AppTests(unittest.TestCase):
             r = self.client.post("/download", json={"url": "https://x.com/a", "quality": "best"})
             self.assertEqual(r.status_code, 400)
             self.assertFalse(os.path.exists(LAST["ydl"].tmp))
+
+    def test_extension_ticket_downloads_once(self):
+        FakeYDL.files = ["mp4"]
+        r = self.client.post("/ext/ticket", json={"url": "https://x.com/a"})
+        self.assertEqual(r.status_code, 200)
+        ticket = r.get_json()
+        self.assertTrue(ticket["url"].endswith("/ext/file/" + ticket["token"]))
+        self.assertEqual(len(app.EXT_JOBS), 1)
+
+        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            f = self.client.get("/ext/file/" + ticket["token"])
+            body = f.get_data()
+            self.assertEqual(f.status_code, 200)
+            self.assertIn("abc123.mp4", f.headers.get("Content-Disposition"))
+            f.close()
+        self.assertEqual(body, b"payload-mp4")
+        self.assertFalse(os.path.exists(LAST["ydl"].tmp))
+        self.assertEqual(app.EXT_JOBS, {})
+        self.assertEqual(self.client.get("/ext/file/" + ticket["token"]).status_code, 404)
+
+    def test_extension_ticket_converts_cookies(self):
+        r = self.client.post(
+            "/ext/ticket",
+            json={
+                "url": "https://www.instagram.com/p/abc/",
+                "cookies": "Cookie: sessionid=abc; csrftoken=def",
+            },
+        )
+        self.assertEqual(r.status_code, 200)
+        token = r.get_json()["token"]
+        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            f = self.client.get("/ext/file/" + token)
+            f.get_data()
+            f.close()
+        self.assertIn(".instagram.com\tTRUE\t/\tTRUE\t2147483647\tsessionid\tabc", LAST["cookie_text"])
+
+    def test_extension_ticket_validation_and_expiry(self):
+        plain = self.client.post("/ext/ticket", data="{}", content_type="text/plain")
+        self.assertEqual(plain.status_code, 415)
+
+        r = self.client.post("/ext/ticket", json={"url": "https://example.com/x"})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.get_json()["error"], "Link not supported")
+        self.assertEqual(self.client.get("/ext/file/missing").status_code, 404)
+
+        app.EXT_JOBS["old"] = {"at": 0}
+        app._ext_prune()
+        self.assertNotIn("old", app.EXT_JOBS)
 
     def test_page_lifecycle(self):
         html = self.client.get("/").get_data(as_text=True)

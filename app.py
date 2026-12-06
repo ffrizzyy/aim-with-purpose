@@ -1318,12 +1318,7 @@ def info():
     )
 
 
-@app.post("/download")
-def download():
-    url, browser, quality, extras, cookies, error = read_request()
-    if error:
-        return jsonify(error=error), 400
-
+def download_response(url, browser, quality, extras, cookies):
     tmp = tempfile.mkdtemp(prefix="aim_with_purpose_")
     handed_off = False
     try:
@@ -1394,6 +1389,61 @@ def download():
     finally:
         if not handed_off:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+@app.post("/download")
+def download():
+    url, browser, quality, extras, cookies, error = read_request()
+    if error:
+        return jsonify(error=error), 400
+    return download_response(url, browser, quality, extras, cookies)
+
+
+EXT_TTL = 300
+EXT_JOBS = {}
+EXT_LOCK = threading.Lock()
+
+
+def _ext_prune():
+    now = time.time()
+    with EXT_LOCK:
+        for token, job in list(EXT_JOBS.items()):
+            if now - job["at"] > EXT_TTL:
+                del EXT_JOBS[token]
+
+
+@app.post("/ext/ticket")
+def ext_ticket():
+    if not request.is_json:
+        return jsonify(error="JSON required"), 415
+    url, browser, quality, extras, cookies, error = read_request()
+    if error:
+        return jsonify(error=error), 400
+
+    _ext_prune()
+    token = secrets.token_urlsafe(24)
+    with EXT_LOCK:
+        EXT_JOBS[token] = {
+            "url": url,
+            "browser": browser,
+            "quality": quality,
+            "extras": extras,
+            "cookies": cookies,
+            "at": time.time(),
+        }
+    return jsonify(token=token, url=request.host_url.rstrip("/") + f"/ext/file/{token}")
+
+
+@app.get("/ext/file/<token>")
+def ext_file(token):
+    _ext_prune()
+    with EXT_LOCK:
+        job = EXT_JOBS.pop(token, None)
+    if not job:
+        return jsonify(error="Ticket expired"), 404
+    return download_response(
+        job["url"], job["browser"], job["quality"], job["extras"], job["cookies"],
+    )
 
 
 @app.post("/edge/start")

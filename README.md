@@ -15,6 +15,7 @@ Built by **ffrizzy** with [Flask](https://flask.palletsprojects.com/) and [yt-dl
 Get the latest **Aim-with-Purpose.exe** from the [Releases page](https://github.com/ffrizzyy/aim-with-purpose/releases/latest) and double-click it. No Python install is needed.
 
 - Windows 10/11, 64-bit.
+- The same release includes **Aim-with-Purpose-extension.zip**, the one-click Edge/Chrome extension. Unzip it, then load it unpacked from `edge://extensions` (see below).
 - The build is unsigned, so SmartScreen may say *"Windows protected your PC"* — choose **More info → Run anyway**.
 - **ffmpeg** must still be installed and on your `PATH` for HD video+audio merging and MP3/M4A conversion.
 - yt-dlp is bundled at build time; if a site stops working, grab the latest release (or run from source and update yt-dlp).
@@ -30,6 +31,7 @@ Get the latest **Aim-with-Purpose.exe** from the [Releases page](https://github.
 - **Carousels and multi-file results** — automatically bundled into a single ZIP.
 - **Privacy-friendly** — binds to `127.0.0.1` only, deletes its temporary files after each download, and only fetches thumbnails from public hosts.
 - **Stops with the tab** — close the last tab and the server shuts down within a few seconds, closing any Edge window it opened.
+- **One-click extension** — a toolbar button for Edge/Chrome sends the page you're viewing (plus its cookies) to the local app and downloads it.
 - **Windows .exe** — a self-contained build for Windows 10/11: double-click and the UI opens. Nothing to install but ffmpeg.
 - **One-file app** — the entire front end (HTML/CSS/JS) is embedded in `app.py`.
 
@@ -95,6 +97,18 @@ Browsers may ask permission to download multiple files when you process a long l
 The app lives only as long as its tab: closing the last open tab stops the server (and any Edge window it opened) after a few seconds. Reloading is fine — a reload registers the new page immediately. To start again, run `start.bat` / `start.sh` or the .exe.
 
 The controls share one system: **Video/Audio** switches the **Quality** dropdown between video resolutions and audio formats; **Cover / Subs / Caption** are checkboxes; the **key menu** is the same dropdown component and controls session cookies.
+
+### Browser extension (one-click)
+
+The `extension/` folder is a Manifest V3 extension for Edge and Chrome. It adds a toolbar button and a right-click item: press it on any post and the current tab is sent to the running app, which downloads it at **Best available** quality. It also reads that site's cookies, so private posts you can already see work without exporting anything.
+
+1. Start Aim with Purpose and keep its tab open — it is the local server.
+2. Open `edge://extensions` (or `chrome://extensions`), enable **Developer mode**, choose **Load unpacked**, and select the `extension` folder.
+3. Open a post on a supported site and click the Aim with Purpose toolbar icon, use the right-click menu, or press `Alt+Shift+D`.
+
+The badge shows `…` while the request is sent, `✓` when the browser download starts, and `!` with the reason in the tooltip on errors. Downloads go to the browser's normal download folder and keep the video's title as the filename.
+
+The extension only contacts `127.0.0.1:5000`. It asks for cookie access to the sites listed in `extension/manifest.json`, reads cookies only for the page you press it on, and sends them only to the local app for that download. Closing the app tab still stops the server, so pin the tab if you use the extension often. It requires an app build with the `/ext/ticket` endpoint (this version).
 
 ### Edge auto-connect (Windows)
 
@@ -254,6 +268,7 @@ Browser saves it to your Downloads folder
 ```
 
 - The UI sends the link, chosen quality, extras, and optional browser name to the local server.
+- The browser extension does the same through a one-time ticket, then lets the browser's own download manager save the file.
 - The server validates the URL against the supported-domain list and the option values before invoking yt-dlp.
 - For previews, the thumbnail is downloaded server-side (many sites block hotlinking) and returned as a data URI. Only public hosts are fetched, and the response is capped at 3 MB.
 - Cookies, when selected, are read from your local browser by yt-dlp for that request only and are never stored by the app.
@@ -326,6 +341,16 @@ Response:
 
 Error messages are intentionally friendly: `Needs ffmpeg installed`, `Needs a login. Try the key menu`, `Couldn't get that video`.
 
+### Browser extension endpoints
+
+#### `POST /ext/ticket`
+
+Used by the extension. Takes the same JSON body as `/download`, including `cookies` as a DevTools `Cookie:` header or cookies.txt text. Returns `{ "token": "...", "url": "http://127.0.0.1:5000/ext/file/<token>" }` without downloading yet. Tickets expire after 5 minutes and are single-use.
+
+#### `GET /ext/file/<token>`
+
+Consumes a ticket and returns the download (same single-file/ZIP behavior as `/download`). An unknown or already-used token returns `404 { "error": "Ticket expired" }`.
+
 ### Edge auto-connect (Windows)
 
 #### `POST /edge/start`
@@ -397,6 +422,7 @@ Keep the host at `127.0.0.1` unless you deliberately want other devices on your 
 | `Not a Netscape cookies.txt file` | Export the file in Netscape format ("Get cookies.txt LOCALLY" extensions do this by default). |
 | `Couldn't get that video` / a site stopped working | Update the engine: `pip install -U yt-dlp`, then restart the app. |
 | Clipboard button does nothing | Allow clipboard access in the browser, or paste manually with `Ctrl+V`. |
+| Extension button shows `!` | Start Aim with Purpose and keep its tab open. The badge tooltip names the error; make sure the page is a supported site. |
 | App disappears after I close the tab | Intended — closing the last tab stops the server and any Edge window it opened. Run `start.bat` / `start.sh` (or the .exe) to open it again. |
 | SmartScreen says "Windows protected your PC" | The .exe is unsigned. Choose **More info → Run anyway**, or build it yourself with `build_exe.bat`. |
 | A site stopped working in the .exe | The exe bundles yt-dlp at build time. Download the latest release, or run from source and `pip install -U yt-dlp`. |
@@ -438,6 +464,7 @@ The same suite runs in GitHub Actions on every push and pull request against Pyt
 - Requests are rejected unless the `Host` header is `localhost`, `127.0.0.1`, or `::1`, which blocks DNS-rebinding attempts.
 - No telemetry, no external backend; traffic goes only between your machine and the source site.
 - The page sends only a liveness heartbeat (run token + random tab id) to the local server; nothing else leaves the UI.
+- The browser extension talks only to `127.0.0.1:5000`; it reads cookies for the clicked supported site and sends them only to the local app for that download, where they are held in memory for at most 5 minutes.
 - Temporary downloads live in the OS temp folder and are removed after each request.
 - Edge auto-connect keeps its own profile in `%LOCALAPPDATA%\Aim with Purpose\edge-profile` and uses a localhost-only debugging port that exists only while Edge is open. Your normal Edge profile is never touched, and the app closes the window after reading the session.
 - Thumbnail fetching validates that the host resolves to a public IP, re-checks the final URL after redirects (basic SSRF protection), and rejects non-image content.
@@ -452,6 +479,10 @@ This tool is for saving content you **own** or have **permission** to save. Resp
 ```
 aim-with-purpose/
 ├── app.py                  # Flask server + embedded HTML/CSS/JS UI
+├── extension/              # one-click Edge/Chrome extension (Manifest V3)
+│   ├── manifest.json
+│   ├── background.js
+│   └── icons/              # 16/32/48/128 px
 ├── build_exe.bat           # builds the Windows .exe with PyInstaller
 ├── packaging/
 │   ├── awp.ico             # app icon for the .exe
