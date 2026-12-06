@@ -3,7 +3,7 @@ cd /d "%~dp0"
 echo Installing build dependencies...
 python -m pip install -r requirements.txt -r requirements-build.txt || goto :error
 echo Building dist\Aim with Purpose.exe ...
-python -m PyInstaller --noconfirm --clean --onefile --console ^
+python -m PyInstaller --noconfirm --clean --onefile --noconsole ^
   --name "Aim with Purpose" ^
   --icon "packaging\awp.ico" ^
   --version-file "packaging\version_info.txt" ^

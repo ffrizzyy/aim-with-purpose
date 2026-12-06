@@ -23,6 +23,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1218,6 +1219,10 @@ def reap_tabs():
     while True:
         time.sleep(0.75)
         now = time.time()
+        with EXT_BUSY_LOCK:
+            busy = EXT_BUSY > 0 and now - EXT_BUSY_AT < 3600
+        if busy:
+            continue
         due = False
         with TABS_LOCK:
             stale = [k for k, seen in TABS.items() if now - seen > TAB_STALE]
@@ -1318,7 +1323,7 @@ def info():
     )
 
 
-def download_response(url, browser, quality, extras, cookies):
+def download_response(url, browser, quality, extras, cookies, done=None):
     tmp = tempfile.mkdtemp(prefix="aim_with_purpose_")
     handed_off = False
     try:
@@ -1382,6 +1387,8 @@ def download_response(url, browser, quality, extras, cookies):
                 if close:
                     close()
                 shutil.rmtree(tmp, ignore_errors=True)
+                if done:
+                    done()
 
         response.response = stream()
         handed_off = True
@@ -1389,6 +1396,8 @@ def download_response(url, browser, quality, extras, cookies):
     finally:
         if not handed_off:
             shutil.rmtree(tmp, ignore_errors=True)
+            if done:
+                done()
 
 
 @app.post("/download")
@@ -1402,6 +1411,9 @@ def download():
 EXT_TTL = 300
 EXT_JOBS = {}
 EXT_LOCK = threading.Lock()
+EXT_BUSY = 0
+EXT_BUSY_AT = 0.0
+EXT_BUSY_LOCK = threading.Lock()
 
 
 def _ext_prune():
@@ -1441,8 +1453,26 @@ def ext_file(token):
         job = EXT_JOBS.pop(token, None)
     if not job:
         return jsonify(error="Ticket expired"), 404
+
+    # Keep the server alive while the browser is still pulling this file, even
+    # if the app tab is in the background and its heartbeat is throttled.
+    global EXT_BUSY, EXT_BUSY_AT
+    with EXT_BUSY_LOCK:
+        EXT_BUSY += 1
+        EXT_BUSY_AT = time.time()
+    released = False
+
+    def release():
+        nonlocal released
+        if released:
+            return
+        released = True
+        global EXT_BUSY
+        with EXT_BUSY_LOCK:
+            EXT_BUSY = max(0, EXT_BUSY - 1)
+
     return download_response(
-        job["url"], job["browser"], job["quality"], job["extras"], job["cookies"],
+        job["url"], job["browser"], job["quality"], job["extras"], job["cookies"], done=release,
     )
 
 
@@ -1497,9 +1527,32 @@ def edge_cancel():
     return jsonify(ok=True)
 
 
+@app.get("/health")
+def health():
+    return jsonify(app="aim-with-purpose")
+
+
+def already_running(url):
+    try:
+        with urllib.request.urlopen(url + "/health", timeout=1.5) as r:
+            return json.loads(r.read()).get("app") == "aim-with-purpose"
+    except Exception:
+        return False
+
+
 if __name__ == "__main__":
+    # Windowed builds have no console, so stdout/stderr may be missing
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w")
     # Localhost only, so nobody else on your network can use it
     URL = "http://127.0.0.1:5000"
+    if already_running(URL):
+        print("Aim with Purpose is already running; opening its tab instead.")
+        if not os.environ.get("AWP_NO_BROWSER"):
+            webbrowser.open(URL)
+        sys.exit(0)
     print(f"Aim with Purpose is running at {URL}  (close the tab to stop)")
     threading.Thread(target=reap_tabs, daemon=True).start()
     if not os.environ.get("AWP_NO_BROWSER"):

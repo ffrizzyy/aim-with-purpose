@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Aim with Purpose</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    width: 320px; margin: 0; padding: 14px;
+    background: radial-gradient(420px 240px at 50% -20%, #212127 0%, transparent 70%), #0b0b0d;
+    color: #f4f4f6;
+    font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  header { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  header img { width: 30px; height: 30px; border-radius: 8px; }
+  h1 { margin: 0; font-size: 14px; font-weight: 650; letter-spacing: .1px; }
+  #status { display: flex; align-items: center; gap: 5px; margin-top: 2px; font-size: 11px; color: #9b9ba6; }
+  #status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #6b6b74; }
+  #status[data-state="on"] { color: #86efac; }
+  #status[data-state="on"]::before { background: #4ade80; box-shadow: 0 0 6px rgba(74, 222, 128, .55); }
+  #status[data-state="off"] { color: #ff9a9a; }
+  #status[data-state="off"]::before { background: #f87171; }
+  .page {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    padding: 10px 12px; margin-bottom: 10px;
+    background: #141417; border: 1px solid #26262c; border-radius: 12px;
+    color: #c9c9d1; font-size: 12px;
+  }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+  .row span { color: #9b9ba6; }
+  select {
+    flex: 1; max-width: 190px; padding: 8px 10px;
+    background: #1a1a1f; color: #f4f4f6;
+    border: 1px solid #2c2c34; border-radius: 10px; font: inherit;
+  }
+  select:focus-visible { outline: 2px solid #8b8b98; outline-offset: 1px; }
+  #go {
+    width: 100%; min-height: 44px; border: 0; border-radius: 12px; cursor: pointer;
+    background: linear-gradient(180deg, #ffffff, #d9d9df);
+    color: #09090b; font: 600 14px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  #go:hover:not(:disabled) { background: linear-gradient(180deg, #ffffff, #ececf1); }
+  #go:disabled { opacity: .45; cursor: default; }
+  #msg { min-height: 18px; margin: 10px 2px 0; font-size: 12px; color: #9b9ba6; }
+  #msg[data-kind="good"] { color: #86efac; }
+  #msg[data-kind="bad"] { color: #ff9a9a; }
+  #hint { margin: 8px 2px 0; font-size: 11px; color: #6f6f79; }
+</style>
+</head>
+<body>
+  <header>
+    <img src="icons/icon32.png" alt="">
+    <div>
+      <h1>Aim with Purpose</h1>
+      <div id="status" data-state="off">Checking the app…</div>
+    </div>
+  </header>
+
+  <div id="page" class="page"></div>
+
+  <label class="row">
+    <span>Quality</span>
+    <select id="quality" aria-label="Download quality">
+      <option value="best">Best available</option>
+      <option value="1080">1080p</option>
+      <option value="720">720p</option>
+      <option value="480">480p</option>
+      <option value="360">360p</option>
+      <option value="mp3">MP3 audio</option>
+      <option value="m4a">M4A audio</option>
+    </select>
+  </label>
+
+  <button id="go" disabled>Download this page</button>
+  <p id="msg"></p>
+  <p id="hint">Keep the Aim with Purpose tab open until the download starts.</p>
+
+  <script src="popup.js"></script>
+</body>
+</html>

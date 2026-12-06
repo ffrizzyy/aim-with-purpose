@@ -31,7 +31,7 @@ Get the latest **Aim-with-Purpose.exe** from the [Releases page](https://github.
 - **Carousels and multi-file results** — automatically bundled into a single ZIP.
 - **Privacy-friendly** — binds to `127.0.0.1` only, deletes its temporary files after each download, and only fetches thumbnails from public hosts.
 - **Stops with the tab** — close the last tab and the server shuts down within a few seconds, closing any Edge window it opened.
-- **One-click extension** — a toolbar button for Edge/Chrome sends the page you're viewing (plus its cookies) to the local app and downloads it.
+- **One-click extension** — a toolbar popup for Edge/Chrome with an app-status check, quality picker, and a download button sends the page you're viewing (plus its cookies) to the local app.
 - **Windows .exe** — a self-contained build for Windows 10/11: double-click and the UI opens. Nothing to install but ffmpeg.
 - **One-file app** — the entire front end (HTML/CSS/JS) is embedded in `app.py`.
 
@@ -100,13 +100,15 @@ The controls share one system: **Video/Audio** switches the **Quality** dropdown
 
 ### Browser extension (one-click)
 
-The `extension/` folder is a Manifest V3 extension for Edge and Chrome. It adds a toolbar button and a right-click item: press it on any post and the current tab is sent to the running app, which downloads it at **Best available** quality. It also reads that site's cookies, so private posts you can already see work without exporting anything.
+The `extension/` folder is a Manifest V3 extension for Edge and Chrome. Click the toolbar icon to open a small window with the current page, an app status indicator, a quality picker (**Best available** by default), and a **Download this page** button. The right-click item and `Alt+Shift+D` still send the page straight to the app at Best quality.
+
+The extension is a remote control, not a standalone downloader: it reads the current tab's URL and that site's cookies, hands them to the local app at `127.0.0.1:5000`, and the app runs yt-dlp. Aim with Purpose must be running the whole time and its tab must stay open. If the app stops mid-request, the browser shows a failed download (often "Couldn't download - Network issue") named after the one-time ticket code instead of the video title.
 
 1. Start Aim with Purpose and keep its tab open — it is the local server.
 2. Open `edge://extensions` (or `chrome://extensions`), enable **Developer mode**, choose **Load unpacked**, and select the `extension` folder.
-3. Open a post on a supported site and click the Aim with Purpose toolbar icon, use the right-click menu, or press `Alt+Shift+D`.
+3. Open a post on a supported site, click the toolbar icon, pick a quality, and press **Download this page** (or use the right-click menu / `Alt+Shift+D`).
 
-The badge shows `…` while the request is sent, `✓` when the browser download starts, and `!` with the reason in the tooltip on errors. Downloads go to the browser's normal download folder and keep the video's title as the filename.
+The popup shows a green **App is running** or a red **App is not running** indicator, so you know before clicking. Downloads go to the browser's normal download folder and keep the video's title as the filename. The badge shows `…` while the request is sent, `✓` when the browser download starts, and `!` with the reason in the tooltip on errors.
 
 The extension only contacts `127.0.0.1:5000`. It asks for cookie access to the sites listed in `extension/manifest.json`, reads cookies only for the page you press it on, and sends them only to the local app for that download. Closing the app tab still stops the server, so pin the tab if you use the extension often. It requires an app build with the `/ext/ticket` endpoint (this version).
 
@@ -341,6 +343,10 @@ Response:
 
 Error messages are intentionally friendly: `Needs ffmpeg installed`, `Needs a login. Try the key menu`, `Couldn't get that video`.
 
+### `GET /health`
+
+Returns `{ "app": "aim-with-purpose" }`. The extension popup uses it to show whether the local app is running, and the app itself uses it on startup: launching the .exe (or `app.py`) while an instance is already serving opens the existing tab and exits, so you never end up with two servers.
+
 ### Browser extension endpoints
 
 #### `POST /ext/ticket`
@@ -423,6 +429,7 @@ Keep the host at `127.0.0.1` unless you deliberately want other devices on your 
 | `Couldn't get that video` / a site stopped working | Update the engine: `pip install -U yt-dlp`, then restart the app. |
 | Clipboard button does nothing | Allow clipboard access in the browser, or paste manually with `Ctrl+V`. |
 | Extension button shows `!` | Start Aim with Purpose and keep its tab open. The badge tooltip names the error; make sure the page is a supported site. |
+| Extension download fails with `Couldn't download - Network issue` | The local app stopped before it could send the file (tab or window closed, PC slept, or the app was killed). The failed item is named after its one-time ticket, not the video. Start Aim with Purpose again, keep its tab open, and retry. |
 | App disappears after I close the tab | Intended — closing the last tab stops the server and any Edge window it opened. Run `start.bat` / `start.sh` (or the .exe) to open it again. |
 | SmartScreen says "Windows protected your PC" | The .exe is unsigned. Choose **More info → Run anyway**, or build it yourself with `build_exe.bat`. |
 | A site stopped working in the .exe | The exe bundles yt-dlp at build time. Download the latest release, or run from source and `pip install -U yt-dlp`. |
@@ -441,10 +448,10 @@ Or run the steps yourself:
 
 ```bat
 pip install -r requirements.txt -r requirements-build.txt
-pyinstaller --noconfirm --clean --onefile --console --name "Aim with Purpose" --icon packaging\awp.ico --version-file packaging\version_info.txt --collect-all yt_dlp app.py
+pyinstaller --noconfirm --clean --onefile --noconsole --name "Aim with Purpose" --icon packaging\awp.ico --version-file packaging\version_info.txt --collect-all yt_dlp app.py
 ```
 
-The result is `dist\Aim with Purpose.exe` (about 24 MB). It includes the yt-dlp version installed at build time, so rebuild or ship a new release when a site's extractor changes. Set `AWP_NO_BROWSER=1` to start the server without opening a browser.
+The result is `dist\Aim with Purpose.exe` (about 24 MB). It is built windowless, so no console window opens — the app lives entirely in the browser tab. It includes the yt-dlp version installed at build time, so rebuild or ship a new release when a site's extractor changes. Set `AWP_NO_BROWSER=1` to start the server without opening a browser.
 
 ## Testing
 

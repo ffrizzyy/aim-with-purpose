@@ -82,6 +82,9 @@ class AppTests(unittest.TestCase):
             app.TABS.clear()
         with app.EXT_LOCK:
             app.EXT_JOBS.clear()
+        with app.EXT_BUSY_LOCK:
+            app.EXT_BUSY = 0
+            app.EXT_BUSY_AT = 0.0
         app.STOP_AT = None
         app.TABS_SEEN = False
 
@@ -243,6 +246,7 @@ class AppTests(unittest.TestCase):
             self.assertIn("abc123.mp4", f.headers.get("Content-Disposition"))
             f.close()
         self.assertEqual(body, b"payload-mp4")
+        self.assertEqual(app.EXT_BUSY, 0)
         self.assertFalse(os.path.exists(LAST["ydl"].tmp))
         self.assertEqual(app.EXT_JOBS, {})
         self.assertEqual(self.client.get("/ext/file/" + ticket["token"]).status_code, 404)
@@ -336,6 +340,11 @@ class AppTests(unittest.TestCase):
 
         r = self.client.post("/edge/start", data="{}", content_type="text/plain")
         self.assertEqual(r.status_code, 415)
+
+    def test_health_identifies_app(self):
+        r = self.client.get("/health")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.get_json(), {"app": "aim-with-purpose"})
 
     def test_edge_status_consumes_cookies(self):
         app.EDGE_STATE.update(phase="ready", cookies="# Netscape HTTP Cookie File\n", error=None)
