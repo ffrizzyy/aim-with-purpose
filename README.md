@@ -29,6 +29,7 @@ Get the latest **Aim-with-Purpose.exe** from the [Releases page](https://github.
 - **Edge auto-connect (Windows)** — sign in once in a separate Edge window; the app reads the session through Edge's own local debugging port and reuses it on later runs.
 - **Session cookies** — reuse a browser you're already logged into, import a `cookies.txt` export, or paste a DevTools header for login-only posts, including **private Instagram accounts you follow**. On Windows, Chrome/Edge cookies are encrypted with App-Bound Encryption, so Edge auto-connect, Firefox, or a file export is the reliable route.
 - **Carousels and multi-file results** — automatically bundled into a single ZIP.
+- **Light and dark themes** — the sun/moon button swaps themes and remembers your choice. Black controls are glossy and white surfaces stay flat in both modes; the switch repaints every component at once.
 - **Privacy-friendly** — binds to `127.0.0.1` only, deletes its temporary files after each download, and only fetches thumbnails from public hosts.
 - **Stops with the tab** — close the last tab and the server shuts down within a few seconds, closing any Edge window it opened.
 - **One-click extension** — a toolbar popup for Edge/Chrome with an app-status check, quality picker, and a download button sends the page you're viewing (plus its cookies) to the local app. A **Run Aim with Purpose** button starts the app when it isn't running (after a one-time launcher install).
