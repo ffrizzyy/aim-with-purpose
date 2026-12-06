@@ -22,6 +22,7 @@ import re
 import secrets
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1540,15 +1541,100 @@ def already_running(url):
         return False
 
 
+MUTEX_HANDLE = None
+
+
+def single_instance():
+    """Windows named mutex, so two launches can never both become the server."""
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        global MUTEX_HANDLE
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        MUTEX_HANDLE = kernel32.CreateMutexW(None, False, "Local\\AimWithPurpose.Server")
+        if not MUTEX_HANDLE:
+            return True
+        return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
+    except Exception:
+        return True
+
+
+def _read_exact(fd, size):
+    data = b""
+    while len(data) < size:
+        chunk = os.read(fd, size - len(data))
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+def _native_read():
+    head = _read_exact(0, 4)
+    if len(head) < 4:
+        return None
+    (size,) = struct.unpack("<I", head)
+    try:
+        return json.loads(_read_exact(0, size).decode("utf-8"))
+    except Exception:
+        return None
+
+
+def _native_write(message):
+    data = json.dumps(message).encode("utf-8")
+    os.write(1, struct.pack("<I", len(data)) + data)
+
+
+def launch_app():
+    if getattr(sys, "frozen", False):
+        cmd = [sys.executable]
+    else:
+        cmd = [sys.executable, os.path.abspath(__file__)]
+    # PyInstaller tags its unpacked child with _PYI_* variables; a fresh
+    # launch that inherits them reuses the old temp dir instead of starting.
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("_PYI_") and not k.startswith("_MEIPASS")}
+    # Also detach from the browser's native-messaging pipes, or the server
+    # would hold Chrome's stdout open after this host process exits.
+    subprocess.Popen(
+        cmd,
+        close_fds=True,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def native_host(url):
+    """Chrome/Edge native messaging host: start the app, then reply."""
+    _native_read()
+    running = already_running(url)
+    if not running:
+        launch_app()
+    _native_write({"ok": True, "running": running})
+
+
 if __name__ == "__main__":
+    # Localhost only, so nobody else on your network can use it
+    URL = "http://127.0.0.1:5000"
+    # Chrome/Edge native messaging host: argv[1] is the calling extension origin
+    if len(sys.argv) > 1 and sys.argv[1].startswith("chrome-extension://"):
+        native_host(URL)
+        sys.exit(0)
     # Windowed builds have no console, so stdout/stderr may be missing
     if sys.stdout is None:
         sys.stdout = open(os.devnull, "w")
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w")
-    # Localhost only, so nobody else on your network can use it
-    URL = "http://127.0.0.1:5000"
-    if already_running(URL):
+    if already_running(URL) or not single_instance():
+        for _ in range(30):
+            if already_running(URL):
+                break
+            time.sleep(0.5)
         print("Aim with Purpose is already running; opening its tab instead.")
         if not os.environ.get("AWP_NO_BROWSER"):
             webbrowser.open(URL)

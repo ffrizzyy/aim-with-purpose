@@ -1,11 +1,13 @@
 const BASE = "http://127.0.0.1:5000";
+const NATIVE = "com.aimwithpurpose.launcher";
 const $ = (id) => document.getElementById(id);
 
 let pageUrl = "";
+let busy = false;
 
-function setStatus(on, text) {
+function setStatus(state, text) {
   const el = $("status");
-  el.dataset.state = on ? "on" : "off";
+  el.dataset.state = state; // on | off | wait
   el.textContent = text;
 }
 
@@ -30,10 +32,50 @@ async function appRunning() {
   }
 }
 
+function showRunning(on) {
+  setStatus(on ? "on" : "off", on ? "App is running" : "App is not running");
+  $("go").disabled = !on || busy;
+  $("run").hidden = on;
+}
+
 async function refreshStatus() {
   const on = await appRunning();
-  setStatus(on, on ? "App is running" : "App is not running");
+  showRunning(on);
   return on;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function startApp() {
+  const btn = $("run");
+  btn.disabled = true;
+  setStatus("wait", "Starting the app…");
+  setMessage("A small helper opens the app; this can take a few seconds.");
+  try {
+    const reply = await chrome.runtime.sendNativeMessage(NATIVE, { type: "start" });
+    if (!reply || !reply.ok) throw new Error("bad reply");
+  } catch {
+    setStatus("off", "App is not running");
+    btn.disabled = false;
+    setMessage(
+      "Launcher not installed. Run native\\install_launcher.bat from the extension folder once, then reopen this window.",
+      "bad",
+    );
+    return;
+  }
+  for (let i = 0; i < 60; i++) {
+    if (await appRunning()) {
+      showRunning(true);
+      setMessage("App started — press Download when ready.", "good");
+      return;
+    }
+    await sleep(500);
+  }
+  setStatus("off", "App is not running");
+  btn.disabled = false;
+  setMessage("The app didn't answer in time. Open Aim with Purpose.exe manually.", "bad");
 }
 
 async function init() {
@@ -43,17 +85,25 @@ async function init() {
   $("page").textContent = supported ? pageUrl : "This page can't be downloaded";
   $("page").title = pageUrl;
   if (!supported) {
-    setStatus(false, "No page");
-    setMessage("Open a post on a supported site first.", "bad");
+    const on = await refreshStatus();
+    $("go").disabled = true;
+    setMessage(
+      on
+        ? "Open a post on a supported site, then reopen this window."
+        : "The app isn't running. Start it below, or open a post first.",
+      "bad",
+    );
     return;
   }
   setMessage("Best quality is picked by default; change it above.");
-  if (await refreshStatus()) $("go").disabled = false;
-  else setMessage("Start Aim with Purpose and keep its tab open, then reopen this window.", "bad");
+  if (!(await refreshStatus())) {
+    setMessage("The app isn't running. Start it below, then press Download.", "bad");
+  }
 }
 
 $("go").addEventListener("click", async () => {
   const btn = $("go");
+  busy = true;
   btn.disabled = true;
   btn.textContent = "Starting…";
   setMessage("");
@@ -74,11 +124,12 @@ $("go").addEventListener("click", async () => {
     setMessage("Could not reach the extension's background worker.", "bad");
     btn.textContent = "Try again";
   }
-  btn.disabled = false;
+  busy = false;
   if (!(await refreshStatus())) {
-    btn.disabled = true;
-    setMessage("The app stopped. Start Aim with Purpose again and keep its tab open.", "bad");
+    setMessage("The app stopped. Start it again below and keep its tab open.", "bad");
   }
 });
+
+$("run").addEventListener("click", startApp);
 
 init();

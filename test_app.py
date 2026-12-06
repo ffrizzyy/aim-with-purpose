@@ -346,6 +346,29 @@ class AppTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.get_json(), {"app": "aim-with-purpose"})
 
+    @unittest.skipUnless(os.name == "nt", "Windows named mutex")
+    def test_single_instance_mutex(self):
+        self.assertTrue(app.single_instance())
+        self.assertFalse(app.single_instance())
+
+    def test_native_host_starts_app_when_stopped(self):
+        with mock.patch.object(app, "_native_read", return_value={"type": "start"}), \
+                mock.patch.object(app, "_native_write") as write, \
+                mock.patch.object(app, "already_running", return_value=False), \
+                mock.patch.object(app, "launch_app") as launch:
+            app.native_host("http://127.0.0.1:5000")
+        launch.assert_called_once_with()
+        write.assert_called_once_with({"ok": True, "running": False})
+
+    def test_native_host_skips_launch_when_running(self):
+        with mock.patch.object(app, "_native_read", return_value={"type": "start"}), \
+                mock.patch.object(app, "_native_write") as write, \
+                mock.patch.object(app, "already_running", return_value=True), \
+                mock.patch.object(app, "launch_app") as launch:
+            app.native_host("http://127.0.0.1:5000")
+        launch.assert_not_called()
+        write.assert_called_once_with({"ok": True, "running": True})
+
     def test_edge_status_consumes_cookies(self):
         app.EDGE_STATE.update(phase="ready", cookies="# Netscape HTTP Cookie File\n", error=None)
         self.addCleanup(app.EDGE_STATE.update, phase="idle", cookies=None, error=None)

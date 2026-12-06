@@ -31,7 +31,8 @@ Get the latest **Aim-with-Purpose.exe** from the [Releases page](https://github.
 - **Carousels and multi-file results** — automatically bundled into a single ZIP.
 - **Privacy-friendly** — binds to `127.0.0.1` only, deletes its temporary files after each download, and only fetches thumbnails from public hosts.
 - **Stops with the tab** — close the last tab and the server shuts down within a few seconds, closing any Edge window it opened.
-- **One-click extension** — a toolbar popup for Edge/Chrome with an app-status check, quality picker, and a download button sends the page you're viewing (plus its cookies) to the local app.
+- **One-click extension** — a toolbar popup for Edge/Chrome with an app-status check, quality picker, and a download button sends the page you're viewing (plus its cookies) to the local app. A **Run Aim with Purpose** button starts the app when it isn't running (after a one-time launcher install).
+- **Single instance, always** — a Windows named mutex plus a `/health` probe make it impossible to run two servers; a second launch just opens the existing tab.
 - **Windows .exe** — a self-contained build for Windows 10/11: double-click and the UI opens. Nothing to install but ffmpeg.
 - **One-file app** — the entire front end (HTML/CSS/JS) is embedded in `app.py`.
 
@@ -111,6 +112,21 @@ The extension is a remote control, not a standalone downloader: it reads the cur
 The popup shows a green **App is running** or a red **App is not running** indicator, so you know before clicking. Downloads go to the browser's normal download folder and keep the video's title as the filename. The badge shows `…` while the request is sent, `✓` when the browser download starts, and `!` with the reason in the tooltip on errors.
 
 The extension only contacts `127.0.0.1:5000`. It asks for cookie access to the sites listed in `extension/manifest.json`, reads cookies only for the page you press it on, and sends them only to the local app for that download. Closing the app tab still stops the server, so pin the tab if you use the extension often. It requires an app build with the `/ext/ticket` endpoint (this version).
+
+#### Run the app from the popup
+
+When the app isn't running, the popup shows **Run Aim with Purpose** instead of the download button. A browser extension can't start programs by itself, so this uses Chrome/Edge *native messaging* with a tiny launcher that is registered once:
+
+1. Keep `Aim with Purpose.exe` somewhere permanent.
+2. Run **`native\install_launcher.bat`** from the unzipped extension folder (or `extension\native\install_launcher.bat` in the repo). It defaults to `dist\Aim with Purpose.exe` (the repo layout); if your exe lives elsewhere, pass the path:
+   ```
+   install_launcher.bat "C:\Apps\Aim with Purpose\Aim with Purpose.exe"
+   ```
+3. Reload the extension on `edge://extensions`, reopen the popup, and press **Run Aim with Purpose**. The status turns green once the server answers, and the download button becomes usable.
+
+The installer writes one manifest to `%LOCALAPPDATA%\Aim with Purpose\native\` and two `HKCU` keys (Edge and Chrome). No admin rights are needed and nothing else is touched. It computes the extension's ID from the folder path the same way Edge/Chrome do, so there is normally nothing to look up — but moving the folder later changes the ID, so re-run the installer after moving it (or pass `-ExtensionId <id>`, shown on `edge://extensions`). Remove it anytime with `install_launcher.bat -Uninstall`.
+
+Run never creates a second server: launching the exe while one is already up just opens the existing tab, and a Windows named mutex stops two instances from ever racing for the port.
 
 ### Edge auto-connect (Windows)
 
@@ -345,7 +361,7 @@ Error messages are intentionally friendly: `Needs ffmpeg installed`, `Needs a lo
 
 ### `GET /health`
 
-Returns `{ "app": "aim-with-purpose" }`. The extension popup uses it to show whether the local app is running, and the app itself uses it on startup: launching the .exe (or `app.py`) while an instance is already serving opens the existing tab and exits, so you never end up with two servers.
+Returns `{ "app": "aim-with-purpose" }`. The extension popup uses it to show whether the local app is running, and the app itself uses it on startup: launching the .exe (or `app.py`) while an instance is already serving opens the existing tab and exits. A Windows named mutex backs this up, so two instances can never race for the port — only one server process ever exists.
 
 ### Browser extension endpoints
 

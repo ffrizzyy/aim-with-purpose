@@ -21,6 +21,9 @@
   #status[data-state="on"]::before { background: #4ade80; box-shadow: 0 0 6px rgba(74, 222, 128, .55); }
   #status[data-state="off"] { color: #ff9a9a; }
   #status[data-state="off"]::before { background: #f87171; }
+  #status[data-state="wait"] { color: #d6d6de; }
+  #status[data-state="wait"]::before { background: #a1a1aa; animation: pulse 1s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
   .page {
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     padding: 10px 12px; margin-bottom: 10px;
@@ -42,6 +45,15 @@
   }
   #go:hover:not(:disabled) { background: linear-gradient(180deg, #ffffff, #ececf1); }
   #go:disabled { opacity: .45; cursor: default; }
+  #run {
+    width: 100%; min-height: 40px; margin-top: 8px; border-radius: 12px; cursor: pointer;
+    background: #1a1a1f; color: #f4f4f6;
+    border: 1px solid #2c2c34;
+    font: 600 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  #run:hover:not(:disabled) { background: #222228; border-color: #3a3a44; }
+  #run:disabled { opacity: .45; cursor: default; }
+  [hidden] { display: none !important; }
   #msg { min-height: 18px; margin: 10px 2px 0; font-size: 12px; color: #9b9ba6; }
   #msg[data-kind="good"] { color: #86efac; }
   #msg[data-kind="bad"] { color: #ff9a9a; }
@@ -73,6 +85,7 @@
   </label>
 
   <button id="go" disabled>Download this page</button>
+  <button id="run" hidden>Run Aim with Purpose</button>
   <p id="msg"></p>
   <p id="hint">Keep the Aim with Purpose tab open until the download starts.</p>
 
