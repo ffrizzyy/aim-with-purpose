@@ -3,7 +3,7 @@
   One-time registration so the Aim with Purpose extension can start the app.
 
   Usage:
-    install_launcher.bat                                  (default exe path)
+    install_launcher.bat                                  (finds the exe automatically)
     install_launcher.bat "C:\path\to\Aim with Purpose.exe" (custom exe)
     install_launcher.bat -ExtensionId <id>                 (custom extension id)
     install_launcher.bat -Uninstall
@@ -36,16 +36,51 @@ if ($Uninstall) {
     exit 0
 }
 
-if (-not $ExePath) {
-    $ExePath = Join-Path $ScriptDir "..\..\dist\Aim with Purpose.exe"
+$ExtDir = Split-Path -Parent $ScriptDir
+
+function Find-AppExe {
+    $names = @("Aim with Purpose.exe", "Aim-with-Purpose.exe")
+    if (Test-Path $ManifestPath) {
+        try {
+            $old = (Get-Content $ManifestPath -Raw | ConvertFrom-Json).path
+            if ($old -and (Test-Path $old)) { return $old }
+        } catch {}
+    }
+    $dirs = @()
+    foreach ($d in @($ExtDir, (Split-Path -Parent $ExtDir), (Split-Path -Parent (Split-Path -Parent $ExtDir)))) {
+        if (-not $d) { continue }
+        $dirs += $d
+        $dirs += (Join-Path $d "dist")
+    }
+    $dirs += (Join-Path $env:USERPROFILE "Downloads")
+    $dirs += (Join-Path $env:USERPROFILE "Desktop")
+    foreach ($d in $dirs) {
+        foreach ($n in $names) {
+            $p = Join-Path $d $n
+            if (Test-Path $p) { return [IO.Path]::GetFullPath($p) }
+        }
+    }
+    return $null
 }
-$ExePath = [IO.Path]::GetFullPath($ExePath)
-if (-not (Test-Path $ExePath)) {
-    Write-Host "Aim with Purpose.exe not found at:" -ForegroundColor Red
-    Write-Host "  $ExePath"
-    Write-Host "Pass the real path instead:"
-    Write-Host "  install_launcher.bat `"C:\path\to\Aim with Purpose.exe`""
-    exit 1
+
+if (-not $ExePath) {
+    $ExePath = Find-AppExe
+    if (-not $ExePath) {
+        Write-Host "Couldn't find Aim with Purpose.exe automatically. Looked in:" -ForegroundColor Red
+        Write-Host "  the extension folder, its parent folders, their dist\ subfolders,"
+        Write-Host "  $env:USERPROFILE\Downloads, and $env:USERPROFILE\Desktop"
+        Write-Host "Pass the real path instead:"
+        Write-Host "  install_launcher.bat `"C:\path\to\Aim with Purpose.exe`""
+        exit 1
+    }
+    Write-Host "Found app: $ExePath"
+} else {
+    $ExePath = [IO.Path]::GetFullPath($ExePath)
+    if (-not (Test-Path $ExePath)) {
+        Write-Host "Aim with Purpose.exe not found at:" -ForegroundColor Red
+        Write-Host "  $ExePath"
+        exit 1
+    }
 }
 
 # Chrome/Edge derive an unpacked extension's ID from its folder path:
@@ -59,7 +94,6 @@ function Get-ExtensionId([string]$Folder) {
     return -join ($hex.ToCharArray() | ForEach-Object { $alphabet[[Convert]::ToInt32([string]$_, 16)] })
 }
 
-$ExtDir = Split-Path -Parent $ScriptDir
 if (-not $ExtensionId) {
     if (-not (Test-Path (Join-Path $ExtDir "manifest.json"))) {
         Write-Host "Can't find the extension next to this script:" -ForegroundColor Red

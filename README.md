@@ -119,7 +119,7 @@ The extension only contacts `127.0.0.1:5000`. It asks for cookie access to the s
 When the app isn't running, the popup shows **Run Aim with Purpose** instead of the download button. A browser extension can't start programs by itself, so this uses Chrome/Edge *native messaging* with a tiny launcher that is registered once:
 
 1. Keep `Aim with Purpose.exe` somewhere permanent.
-2. Run **`native\install_launcher.bat`** from the unzipped extension folder (or `extension\native\install_launcher.bat` in the repo). It defaults to `dist\Aim with Purpose.exe` (the repo layout); if your exe lives elsewhere, pass the path:
+2. Run **`native\install_launcher.bat`** from the unzipped extension folder (or `extension\native\install_launcher.bat` in the repo). It finds the exe automatically — the extension folder, its parent folders and their `dist\` subfolders, `Downloads`, `Desktop`, or the path from a previous install. If your exe lives elsewhere, pass the path:
    ```
    install_launcher.bat "C:\Apps\Aim with Purpose\Aim with Purpose.exe"
    ```
