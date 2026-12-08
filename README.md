@@ -17,13 +17,13 @@ Get the latest **Aim-with-Purpose.exe** from the [Releases page](https://github.
 - Windows 10/11, 64-bit.
 - The same release includes **Aim-with-Purpose-extension.zip**, the one-click Edge/Chrome extension. Unzip it, then load it unpacked from `edge://extensions` (see below).
 - The build is unsigned, so SmartScreen may say *"Windows protected your PC"* — choose **More info → Run anyway**.
-- **ffmpeg** must still be installed and on your `PATH` for HD video+audio merging and MP3/M4A conversion.
+- **ffmpeg** must still be installed and on your `PATH` for HD video+audio merging.
 - yt-dlp is bundled at build time; if a site stops working, grab the latest release (or run from source and update yt-dlp).
 
 ## Features
 
-- **Paste one or many links** — process a whole list, one after another.
-- **Video or audio** — download video (up to best available, or 1080/720/480/360p) or extract audio as MP3/M4A.
+- **Paste one or many links** — every link downloads in parallel, always at the best available quality.
+- **Pick what to save** — **Video** (best video + audio, merged to MP4), **Audio** (best m4a/audio track), **Images** (the post's pictures, or the video's cover when there are none), or **Everything** (pictures, audio tracks, video, and cover, zipped together).
 - **Pictures too** — photo posts and carousels come down as images, an Instagram **profile link saves the profile picture**, and Instagram stories (`/stories/<name>/…`) download with a logged-in session.
 - **Preview first** — fetch the site, account, duration, and thumbnail before downloading.
 - **Extras** — optionally save the cover image, subtitles (English/Indonesian when available), and the post caption.
@@ -33,7 +33,7 @@ Get the latest **Aim-with-Purpose.exe** from the [Releases page](https://github.
 - **Light and dark themes** — the sun/moon button swaps themes and remembers your choice. Black controls are glossy and white surfaces stay flat in both modes; the switch repaints every component at once.
 - **Privacy-friendly** — binds to `127.0.0.1` only, deletes its temporary files after each download, and only fetches thumbnails from public hosts.
 - **Stops with the tab** — close the last tab and the server shuts down within a few seconds, closing any Edge window it opened.
-- **One-click extension** — a toolbar popup for Edge/Chrome with an app-status check, quality picker, and a download button sends the page you're viewing (plus its cookies) to the local app. A **Run Aim with Purpose** button starts the app when it isn't running (after a one-time launcher install).
+- **One-click extension** — a toolbar popup for Edge/Chrome with an app-status check, a Video/Audio/Images/Everything picker, and a download button sends the page you're viewing (plus its cookies) to the local app. A **Run Aim with Purpose** button starts the app when it isn't running (after a one-time launcher install).
 - **Single instance, always** — a Windows named mutex plus a `/health` probe make it impossible to run two servers; a second launch just opens the existing tab.
 - **Windows .exe** — a self-contained build for Windows 10/11: double-click and the UI opens. Nothing to install but ffmpeg.
 - **One-file app** — the entire front end (HTML/CSS/JS) is embedded in `app.py`.
@@ -45,7 +45,7 @@ Using the Windows `.exe`? You only need **ffmpeg** and an Internet connection �
 | Requirement | Notes |
 |---|---|
 | **Python 3.11+** | Only when running from source — https://www.python.org/downloads/ — required by current yt-dlp |
-| **ffmpeg** | https://ffmpeg.org/ — required for HD video+audio merging and MP3/M4A conversion |
+| **ffmpeg** | https://ffmpeg.org/ — required for HD video+audio merging |
 | **Internet access** | Downloads go directly from the source site to your machine |
 
 Python packages used by the source app (installed automatically by the start scripts):
@@ -62,7 +62,7 @@ Flask is capped below 4.0 so majors can't break the app silently. yt-dlp is inte
 
 ### Windows app (.exe)
 
-Download **`Aim-with-Purpose.exe`** from the [latest release](https://github.com/ffrizzyy/aim-with-purpose/releases/latest) and double-click it. SmartScreen may warn because the build is unsigned — choose **More info → Run anyway**. Add `ffmpeg.exe` to your `PATH` first if you want HD video or MP3/M4A output.
+Download **`Aim-with-Purpose.exe`** from the [latest release](https://github.com/ffrizzyy/aim-with-purpose/releases/latest) and double-click it. SmartScreen may warn because the build is unsigned — choose **More info → Run anyway**. Add `ffmpeg.exe` to your `PATH` first if you want HD video.
 
 ### Windows (from source)
 
@@ -90,26 +90,26 @@ The app opens **http://127.0.0.1:5000** in your browser automatically, and stops
 
 1. **Paste a link** into the field (or several links, one per line).
 2. Press **Enter** or the **→** button to **preview** the post.
-3. Choose **Video** or **Audio** and pick a quality/format.
+3. Choose **Video**, **Audio**, **Images**, or **Everything** — quality is always the best available.
 4. Optionally enable **Cover**, **Subs**, or **Caption**.
 5. **Login-only post?** Open the **key menu** and pick the browser you are already signed into, choose **Edge (auto)** on Windows, or import a `cookies.txt` / paste a Cookie header. Apart from Edge (auto), the menu does not log you in — it borrows an existing session.
-6. Click **Download**. Multiple files are delivered as `aim-with-purpose.zip`.
+6. Click **Download**. Multiple links download at the same time; anything that produces more than one file is delivered as `aim-with-purpose.zip`.
 
 Browsers may ask permission to download multiple files when you process a long list — allow it.
 
 The app lives only as long as its tab: closing the last open tab stops the server (and any Edge window it opened) after a few seconds. Reloading is fine — a reload registers the new page immediately. To start again, run `start.bat` / `start.sh` or the .exe.
 
-The controls share one system: **Video/Audio** switches the **Quality** dropdown between video resolutions and audio formats; **Cover / Subs / Caption** are checkboxes; the **key menu** is the same dropdown component and controls session cookies.
+The controls share one system: the **Video / Audio / Images / Everything** switch picks the media kind; **Cover / Subs / Caption** are checkboxes; the **key menu** is the same dropdown component and controls session cookies.
 
 ### Browser extension (one-click)
 
-The `extension/` folder is a Manifest V3 extension for Edge and Chrome. Click the toolbar icon to open a small window with the current page, an app status indicator, a quality picker (**Best available** by default), and a **Download this page** button. The right-click item and `Alt+Shift+D` still send the page straight to the app at Best quality.
+The `extension/` folder is a Manifest V3 extension for Edge and Chrome. Click the toolbar icon to open a small window with the current page, an app status indicator, a **Save** picker (**Video · best** by default: Video, Audio, Images & covers, or Everything), and a **Download this page** button. The right-click item and `Alt+Shift+D` still send the page straight to the app as Video.
 
 The extension is a remote control, not a standalone downloader: it reads the current tab's URL and that site's cookies, hands them to the local app at `127.0.0.1:5000`, and the app runs yt-dlp. Aim with Purpose must be running the whole time and its tab must stay open. If the app stops mid-request, the browser shows a failed download (often "Couldn't download - Network issue") named after the one-time ticket code instead of the video title.
 
 1. Start Aim with Purpose and keep its tab open — it is the local server.
 2. Open `edge://extensions` (or `chrome://extensions`), enable **Developer mode**, choose **Load unpacked**, and select the `extension` folder.
-3. Open a post on a supported site, click the toolbar icon, pick a quality, and press **Download this page** (or use the right-click menu / `Alt+Shift+D`).
+3. Open a post on a supported site, click the toolbar icon, pick what to save, and press **Download this page** (or use the right-click menu / `Alt+Shift+D`).
 
 The popup shows a green **App is running** or a red **App is not running** indicator, so you know before clicking. Downloads go to the browser's normal download folder and keep the video's title as the filename. The badge shows `…` while the request is sent, `✓` when the browser download starts, and `!` with the reason in the tooltip on errors.
 
@@ -254,10 +254,10 @@ Because the engine is yt-dlp, many other sites work too — add them to `SITES` 
 
 | Option | Values | Behavior |
 |---|---|---|
-| Quality | `best` | Best video + best audio |
-| | `1080`, `720`, `480`, `360` | Cap height, then merge with best audio |
-| | `mp3` | Best audio converted to MP3 (192 kbps) |
-| | `m4a` | Best M4A audio |
+| Mode | `video` | Best video + best audio, merged to MP4 |
+| | `audio` | Best audio track (M4A when offered) |
+| | `image` | The post's pictures, or the video's cover when the page has none |
+| | `everything` | Best video, separate audio track, pictures, and cover — zipped |
 | Extras | `cover` | Saves the thumbnail/cover image |
 | | `subs` | Saves subtitles + auto-captions (`en`, `id`) |
 | | `text` | Saves the post caption/description |
@@ -266,8 +266,9 @@ Because the engine is yt-dlp, many other sites work too — add them to `SITES` 
 Notes:
 
 - Video output is merged to **MP4** (requires ffmpeg).
+- Several links in the box download in parallel.
 - Playlist links download only the linked video; multi-item posts and carousels are capped at **20 entries**.
-- A download that produces more than one file (carousel, or extras enabled) is returned as **`aim-with-purpose.zip`**.
+- A download that produces more than one file (carousel, extras enabled, or Everything mode) is returned as **`aim-with-purpose.zip`**.
 - Temp files are written to the OS temp directory and deleted immediately after the response.
 
 ## How it works
@@ -287,7 +288,7 @@ Flask streams the file back (or zips multiple files)
 Browser saves it to your Downloads folder
 ```
 
-- The UI sends the link, chosen quality, extras, and optional browser name to the local server.
+- The UI sends the link, chosen media type, extras, and optional browser name to the local server.
 - The browser extension does the same through a one-time ticket, then lets the browser's own download manager save the file.
 - The server validates the URL against the supported-domain list and the option values before invoking yt-dlp.
 - For previews, the thumbnail is downloaded server-side (many sites block hotlinking) and returned as a data URI. Only public hosts are fetched, and the response is capped at 3 MB.
@@ -330,7 +331,7 @@ Request:
 {
   "url": "https://www.instagram.com/p/...",
   "browser": "",
-  "quality": "best",
+  "mode": "video",
   "extras": { "cover": false, "subs": false, "text": false }
 }
 ```
@@ -347,7 +348,7 @@ Response `200`:
 }
 ```
 
-Errors: `400` with `{ "error": "Link not supported" }` (also `Unsupported browser`, `Unsupported quality`, or a friendly extraction error).
+Errors: `400` with `{ "error": "Link not supported" }` (also `Unsupported browser`, `Unsupported type`, or a friendly extraction error).
 
 ### `POST /download`
 
@@ -369,7 +370,7 @@ Returns `{ "app": "aim-with-purpose" }`. The extension popup uses it to show whe
 
 #### `POST /ext/ticket`
 
-Used by the extension. Takes the same JSON body as `/download`, including `cookies` as a DevTools `Cookie:` header or cookies.txt text. Returns `{ "token": "...", "url": "http://127.0.0.1:5000/ext/file/<token>" }` without downloading yet. Tickets expire after 5 minutes and are single-use.
+Used by the extension. Takes the same JSON body as `/download`, including `cookies` as a DevTools `Cookie:` header or cookies.txt text. Returns `{ "token": "...", "url": "http://127.0.0.1:5000/ext/file/<token>" }` without downloading yet. Tickets expire after 5 minutes; asking for the same URL again within that window re-serves the result instead of failing, so a browser retry never saves an error page as a file.
 
 #### `GET /ext/file/<token>`
 
@@ -479,7 +480,7 @@ The smoke tests run offline — yt-dlp downloads and thumbnail fetches are stubb
 python -m unittest -v
 ```
 
-Coverage: routing, input validation, security headers, Host checking, download streaming, ZIP output, temp-file cleanup, Edge cookie conversion/filtering, and tab-lifecycle tokens.
+Coverage: routing, input validation, media modes (video/audio/image/everything), security headers, Host checking, download streaming, ZIP output, temp-file cleanup, Edge cookie conversion/filtering, and tab-lifecycle tokens.
 
 The same suite runs in GitHub Actions on every push and pull request against Python 3.11, 3.12, 3.13, and 3.14 (see `.github/workflows/tests.yml`).
 

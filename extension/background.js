@@ -28,13 +28,13 @@ async function cookieHeader(url) {
   }
 }
 
-async function post(path, url, quality) {
+async function post(path, url, mode) {
   const res = await fetch(`${BASE}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       url,
-      quality: quality || "best",
+      mode: mode || "video",
       extras: { cover: false, subs: false, text: false },
       cookies: await cookieHeader(url),
     }),
@@ -43,7 +43,7 @@ async function post(path, url, quality) {
   return res.ok ? data : { error: data.error || `App error ${res.status}` };
 }
 
-async function grab(url, fallback, quality) {
+async function grab(url, fallback, mode) {
   if (!url || !/^https?:\/\//i.test(url)) {
     flash("!", "Open a social post first");
     return { ok: false, error: "Open a social post first." };
@@ -54,14 +54,14 @@ async function grab(url, fallback, quality) {
     // Ask the app to fetch the page metadata first: once Chrome starts a
     // download it can't be cancelled by us, so a server error after that point
     // would end up saved as a stray JSON file in Downloads.
-    let out = await post("/ext/check", target, quality);
+    let out = await post("/ext/check", target, mode);
     if (out.error === "App error 404") out = {}; // older app, no preflight
     if (out.error === "Link not supported" && fallback && fallback !== url) {
       target = fallback;
-      out = await post("/ext/check", target, quality);
+      out = await post("/ext/check", target, mode);
     }
     if (out.error) throw new Error(out.error);
-    out = await post("/ext/ticket", target, quality);
+    out = await post("/ext/ticket", target, mode);
     if (out.error) throw new Error(out.error);
     await chrome.downloads.download({ url: out.url, saveAs: false, conflictAction: "uniquify" });
     flash("✓", "Download started");
@@ -77,7 +77,7 @@ async function grab(url, fallback, quality) {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || msg.type !== "grab") return;
-  grab(msg.url, msg.fallback, msg.quality).then(sendResponse);
+  grab(msg.url, msg.fallback, msg.mode).then(sendResponse);
   return true;
 });
 
@@ -99,5 +99,5 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 chrome.commands.onCommand.addListener(async (command) => {
   if (command !== "download-page") return;
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  if (tab) grab(tab.url);
+  if (tab) grab(tab.url, undefined, "video");
 });

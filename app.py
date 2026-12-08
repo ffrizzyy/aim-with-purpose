@@ -247,10 +247,10 @@ try {
   :root[data-theme="light"] .theme .sun { display: none; }
   :root[data-theme="light"] .theme .moon { display: block; }
 
-  /* video / audio switch */
-  .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: 18px; }
-  .seg button { display: flex; align-items: center; justify-content: center; gap: 8px; height: 42px;
-                border: 0; border-radius: 14px; background: none; color: var(--fg-dim); font-size: 14px; }
+  /* media type switch */
+  .seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; padding: 4px; border-radius: 18px; }
+  .seg button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; height: 56px;
+                padding: 0 2px; border: 0; border-radius: 14px; background: none; color: var(--fg-dim); font-size: 11.5px; line-height: 1; }
   .seg button[aria-pressed="true"] { background: var(--primary-fill); box-shadow: inset 0 1px 0 var(--primary-top); color: var(--primary-fg); font-weight: 600; }
 
   /* dropdowns */
@@ -443,16 +443,12 @@ try {
     </div>
   </div>
 
-  <div class="seg inset" role="group" aria-label="Type">
+  <div class="seg inset" role="group" aria-label="What to save">
     <button id="mVideo" aria-pressed="true"><svg class="ico" aria-hidden="true"><use href="#i-film"/></svg>Video</button>
     <button id="mAudio" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-music"/></svg>Audio</button>
+    <button id="mImage" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-image"/></svg>Images</button>
+    <button id="mAll" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-layers"/></svg>Everything</button>
   </div>
-
-  <label class="sel wide" title="Quality">
-    <svg class="ico lead" aria-hidden="true"><use id="qIcon" href="#i-sparkles"/></svg>
-    <select id="quality" class="gloss" aria-label="Quality"></select>
-    <svg class="ico chev" aria-hidden="true"><use href="#i-chev"/></svg>
-  </label>
 
   <div class="checks" role="group" aria-label="Extras">
     <label class="check gloss" title="Also save the cover image">
@@ -507,7 +503,7 @@ try {
 
 <script>
 const $ = id => document.getElementById(id);
-let mode = 'video', quality = 'best', sites = [], groups = [];
+let mode = 'video', sites = [], groups = [];
 const extras = {cover: false, subs: false, text: false};
 
 /* Keep the tab alive; the server stops once the last tab is gone. */
@@ -557,7 +553,7 @@ const browserValue = () => {
   if (v === 'edge-manual') return 'edge';
   return ['file', 'paste', 'edge'].includes(v) ? '' : v;
 };
-const opts = url => ({url, browser: browserValue(), quality, extras, cookies});
+const opts = url => ({url, browser: browserValue(), mode, extras, cookies});
 
 function setStatus(kind, msg) {
   const el = $('status');
@@ -628,7 +624,7 @@ async function preview() {
     $('site').textContent = d.site || '–';
     $('who').textContent = d.uploader || '–';
     $('dur').textContent = fmt(d.duration);
-    $('cnt').textContent = d.count + ' videos';
+    $('cnt').textContent = d.count + (d.count > 1 ? ' items' : ' item');
     $('cntRow').hidden = !(d.count > 1);
     $('preview').classList.add('show');
     setStatus('');
@@ -640,51 +636,33 @@ async function save() {
   const links = getLinks();
   if (!links.length) return setStatus('err', 'Paste a link');
   busy(true);
-  let done = 0, lastName = '', firstErr = '';
-  for (let i = 0; i < links.length; i++) {
-    setStatus('busy', links.length > 1 ? 'Downloading ' + (i + 1) + '/' + links.length + '…' : 'Downloading…');
+  setStatus('busy', links.length > 1 ? 'Downloading ' + links.length + ' files…' : 'Downloading…');
+  const results = await Promise.all(links.map(async link => {
     try {
-      const {name, blob} = await apiDownload(opts(links[i]));
-      saveBlob(blob, name); done++; lastName = name;
-    } catch (e) { if (!firstErr) firstErr = e.message; }
-  }
-  const failed = links.length - done;
-  if (!failed) setStatus('ok', done > 1 ? done + ' files saved' : lastName);
-  else if (done) setStatus('err', done + ' saved, ' + failed + ' failed. ' + firstErr);
+      const {name, blob} = await apiDownload(opts(link));
+      saveBlob(blob, name);
+      return {ok: true, name};
+    } catch (e) { return {ok: false, error: e.message}; }
+  }));
+  const saved = results.filter(r => r.ok);
+  const failed = results.length - saved.length;
+  const firstErr = (results.find(r => !r.ok) || {}).error || '';
+  if (!failed) setStatus('ok', saved.length > 1 ? saved.length + ' files saved' : saved[0].name);
+  else if (saved.length) setStatus('err', saved.length + ' saved, ' + failed + ' failed. ' + firstErr);
   else setStatus('err', firstErr);
   busy(false);
 }
 
-const QUALITIES = {
-  video: [['best', 'Best available'], ['1080', '1080p'], ['720', '720p'], ['480', '480p'], ['360', '360p']],
-  audio: [['mp3', 'MP3 · 192 kbps'], ['m4a', 'M4A · best quality']],
-};
-function fillQuality() {
-  const select = $('quality');
-  select.textContent = '';
-  QUALITIES[mode].forEach(([value, label]) => {
-    const option = document.createElement('option');
-    option.value = value; option.textContent = label;
-    select.appendChild(option);
-  });
-  select.value = quality;
-  $('qIcon').setAttribute('href', mode === 'video' ? '#i-sparkles' : '#i-music');
-}
+const MODE_BUTTONS = {video: 'mVideo', audio: 'mAudio', image: 'mImage', everything: 'mAll'};
 function setMode(m) {
   mode = m;
-  $('mVideo').setAttribute('aria-pressed', m === 'video');
-  $('mAudio').setAttribute('aria-pressed', m === 'audio');
-  quality = m === 'video' ? 'best' : 'mp3';
-  fillQuality();
+  Object.entries(MODE_BUTTONS).forEach(([key, id]) => $(id).setAttribute('aria-pressed', key === m));
 }
 
-$('mVideo').addEventListener('click', () => setMode('video'));
-$('mAudio').addEventListener('click', () => setMode('audio'));
-$('quality').addEventListener('change', () => { quality = $('quality').value; });
+Object.entries(MODE_BUTTONS).forEach(([m, id]) => $(id).addEventListener('click', () => setMode(m)));
 document.querySelectorAll('[data-x]').forEach(input => input.addEventListener('change', () => {
   extras[input.dataset.x] = input.checked;
 }));
-fillQuality();
 $('fetch').addEventListener('click', preview);
 $('go').addEventListener('click', save);
 const resetCookieLabels = () => {
@@ -837,16 +815,13 @@ GROUPS = {
     "Audio": ["SoundCloud", "Bandcamp", "Mixcloud"],
 }
 
-QUALITY_FORMATS = {
-    "best": "bestvideo+bestaudio/best",
-    "1080": "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
-    "720": "bestvideo[height<=720]+bestaudio/best[height<=720]/best",
-    "480": "bestvideo[height<=480]+bestaudio/best[height<=480]/best",
-    "360": "bestvideo[height<=360]+bestaudio/best[height<=360]/best",
-    "mp3": "bestaudio/best",
-    "m4a": "bestaudio[ext=m4a]/bestaudio/best",
-}
-AUDIO_CODECS = {"mp3": "mp3", "m4a": "m4a"}
+MODES = {"video", "audio", "image", "everything"}
+# Best rendition of each kind; the everything pass also matches image-only posts.
+VIDEO_FORMAT = "bestvideo*+bestaudio/best"
+EVERY_FORMAT = "bestvideo*+bestaudio/best*"
+AUDIO_FORMAT = "bestaudio[ext=m4a]/bestaudio/best"
+IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "heic", "avif", "gif"}
+IMAGE_FORMAT = "/".join(f"best[ext={ext}]" for ext in ("jpg", "jpeg", "png", "webp", "heic", "avif", "gif"))
 
 
 def site_for(url: str):
@@ -957,13 +932,13 @@ def cookie_file(cookies: str):
 
 
 def read_request():
-    """Return (url, browser, quality, extras, cookies, error)."""
+    """Return (url, browser, mode, extras, cookies, error)."""
     data = request.get_json(silent=True) or {}
     url = (data.get("url") or "").strip()
     if url and "://" not in url:
         url = "https://" + url
     browser = (data.get("browser") or "").strip().lower()
-    quality = (data.get("quality") or "best").strip().lower()
+    mode = (data.get("mode") or "video").strip().lower()
     raw = data.get("extras") or {}
     extras = {k: bool(raw.get(k)) for k in ("cover", "subs", "text")}
     cookies = data.get("cookies") or ""
@@ -976,8 +951,8 @@ def read_request():
         err = "Link not supported"
     elif browser not in ("", "chrome", "firefox", "edge", "safari"):
         err = "Unsupported browser"
-    elif quality not in QUALITY_FORMATS:
-        err = "Unsupported quality"
+    elif mode not in MODES:
+        err = "Unsupported type"
     elif len(cookies) > COOKIE_MAX:
         err = "Cookies file is too large"
     elif cookies:
@@ -992,14 +967,19 @@ def read_request():
                 cookies = converted
             else:
                 err = "Not a cookies.txt file or Cookie header"
-    return url, browser, quality, extras, cookies, err
+    return url, browser, mode, extras, cookies, err
 
 
 def what_for(url: str) -> str:
     return "song" if (urlparse(url).hostname or "").lower() == "music.youtube.com" else "video"
 
 
-def friendly(exc: Exception, what: str = "video") -> str:
+def is_youtube(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return any(host == h or host.endswith("." + h) for h in ("youtube.com", "youtu.be"))
+
+
+def friendly(exc: Exception, what: str = "video", mode: str = "video") -> str:
     msg = re.sub(r"\x1b\[[0-9;]*m", "", str(exc)).lower()
     if "ffmpeg" in msg:
         return "Needs ffmpeg installed"
@@ -1015,6 +995,14 @@ def friendly(exc: Exception, what: str = "video") -> str:
         if what == "song":
             return "That song is DRM-protected on YouTube Music. Try its regular YouTube video instead"
         return "That video is DRM-protected"
+    if "requested format is not available" in msg:
+        if mode == "audio":
+            return f"That {what} has no separate audio track"
+        if mode == "image":
+            return "No pictures on this page"
+        if what == "song":
+            return "That song has no downloadable video. Choose Audio instead"
+        return f"That {what} has no downloadable video"
     if "available in your country" in msg or "geo restricted" in msg or "geo-restricted" in msg:
         return f"That {what} isn't available in your country"
     if "rate-limited" in msg or "isn't available, try again later" in msg:
@@ -1026,6 +1014,34 @@ def friendly(exc: Exception, what: str = "video") -> str:
     if any(k in msg for k in ("log in", "login", "sign in", "private", "not a bot", "captcha")):
         return "Needs a login. Import cookies.txt or reuse a browser login"
     return f"Couldn't get that {what}"
+
+
+def media_kinds(info) -> set:
+    """Which media kinds a yt-dlp info dict offers."""
+    kinds = set()
+    for f in info.get("formats") or []:
+        ext = (f.get("ext") or "").lower()
+        vcodec, acodec = f.get("vcodec"), f.get("acodec")
+        if ext in IMAGE_EXTS:
+            kinds.add("image")
+        elif vcodec not in (None, "none"):
+            kinds.add("video")
+        elif acodec not in (None, "none"):
+            kinds.add("audio")
+    return kinds
+
+
+def page_kinds(meta) -> set:
+    entries = [e for e in (meta or {}).get("entries") or [] if e]
+    kinds = set()
+    for info in entries or [meta or {}]:
+        kinds |= media_kinds(info)
+    return kinds
+
+
+def safe_name(text: str, fallback: str = "cover") -> str:
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", text or "").strip()
+    return name[:120].strip() or fallback
 
 
 # --- Instagram profile pictures --------------------------------------------
@@ -1528,13 +1544,22 @@ def info():
             return jsonify(error=str(e)), 400
         return jsonify(site=site_for(url), uploader="@" + user, duration=None, count=1, thumb=fetch_thumb(pic))
 
-    with cookie_file(cookies) as cookiefile:
-        opts = base_opts(browser, cookiefile)
-        opts["skip_download"] = True
-        try:
+    def once(b, c):
+        with cookie_file(c) as cookiefile:
+            opts = base_opts(b, cookiefile)
+            opts["skip_download"] = True
             with YoutubeDL(opts) as ydl:
-                meta = ydl.extract_info(url, download=False)
-        except Exception as e:
+                return ydl.extract_info(url, download=False)
+
+    try:
+        meta = once(browser, cookies)
+    except Exception as e:
+        if is_youtube(url) and (cookies or browser):
+            try:
+                meta = once("", "")
+            except Exception:
+                return jsonify(error=friendly(e, what_for(url))), 400
+        else:
             return jsonify(error=friendly(e, what_for(url))), 400
 
     entries = [e for e in (meta.get("entries") or []) if e]
@@ -1548,9 +1573,10 @@ def info():
     )
 
 
-def download_response(url, browser, quality, extras, cookies, done=None):
+def download_response(url, browser, mode, extras, cookies, done=None):
     tmp = tempfile.mkdtemp(prefix="aim_with_purpose_")
     handed_off = False
+    failure = None
     what = what_for(url)
     try:
         user = instagram_username(url)
@@ -1568,39 +1594,101 @@ def download_response(url, browser, quality, extras, cookies, done=None):
             with open(os.path.join(tmp, f"{user}.{ext}"), "wb") as fh:
                 fh.write(raw)
         else:
-            # "Best" on a YouTube Music link means the song, not a 200+ MB video file.
-            music_audio = what == "song" and quality == "best"
-            with cookie_file(cookies) as cookiefile:
-                opts = {
-                    **base_opts(browser, cookiefile),
-                    "outtmpl": os.path.join(tmp, "%(title)s.%(ext)s" if music_audio else "%(id)s.%(ext)s"),
-                    "format": "bestaudio[ext=m4a]/bestaudio/best" if music_audio else QUALITY_FORMATS[quality],
-                }
-                if quality in AUDIO_CODECS:
-                    opts["postprocessors"] = [
-                        {"key": "FFmpegExtractAudio", "preferredcodec": AUDIO_CODECS[quality], "preferredquality": "192"}
-                    ]
-                elif not music_audio:
-                    opts["merge_output_format"] = "mp4"
+            def extract(b, c):
+                with cookie_file(c) as cookiefile:
+                    opts = {**base_opts(b, cookiefile), "skip_download": True, "socket_timeout": 20}
+                    with YoutubeDL(opts) as ydl:
+                        return ydl.extract_info(url, download=False)
 
-                if extras["cover"]:
-                    opts["writethumbnail"] = True
-                if extras["subs"]:
-                    opts.update(writesubtitles=True, writeautomaticsub=True, subtitleslangs=["en", "id"])
-                if extras["text"]:
-                    opts["writedescription"] = True
-
+            def extract_any():
                 try:
+                    return extract(browser, cookies)
+                except Exception:
+                    if is_youtube(url) and (cookies or browser):
+                        return extract("", "")
+                    raise
+
+            def first_info(meta):
+                entries = [e for e in (meta or {}).get("entries") or [] if e]
+                return entries[0] if entries else (meta or {})
+
+            def fetch_cover(info) -> bool:
+                thumb = (info or {}).get("thumbnail")
+                got = fetch_image(thumb, 15_000_000) if thumb else None
+                if not got:
+                    return False
+                raw, ctype = got
+                ext = {"image/png": "png", "image/webp": "webp"}.get(ctype, "jpg")
+                with open(os.path.join(tmp, f"{safe_name(info.get('title'))}.{ext}"), "wb") as fh:
+                    fh.write(raw)
+                return True
+
+            def run(b, c, fmt, *, merge=False, thumbnail=False, subs=False, text=False,
+                    ignore=False, title_name=False):
+                with cookie_file(c) as cookiefile:
+                    opts = {
+                        **base_opts(b, cookiefile),
+                        "outtmpl": os.path.join(tmp, "%(title)s.%(ext)s" if title_name else "%(id)s.%(ext)s"),
+                        "format": fmt,
+                    }
+                    if merge:
+                        opts["merge_output_format"] = "mp4"
+                    if thumbnail:
+                        opts["writethumbnail"] = True
+                    if subs:
+                        opts.update(writesubtitles=True, writeautomaticsub=True, subtitleslangs=["en", "id"])
+                    if text:
+                        opts["writedescription"] = True
+                    if ignore:
+                        opts["ignoreerrors"] = True
                     with YoutubeDL(opts) as ydl:
                         ydl.download([url])
+
+            def run_any(*args, **kw):
+                first = None
+                try:
+                    return run(browser, cookies, *args, **kw)
                 except Exception as e:
-                    return jsonify(error=friendly(e, what)), 400
+                    first = e
+                if is_youtube(url) and (cookies or browser):
+                    try:
+                        return run("", "", *args, **kw)
+                    except Exception:
+                        pass
+                raise first
+
+            try:
+                if mode == "image":
+                    meta = extract_any()
+                    info = first_info(meta)
+                    if "image" in page_kinds(meta):
+                        run_any(IMAGE_FORMAT, text=extras["text"], ignore=True)
+                    elif not fetch_cover(info):
+                        return jsonify(error="No pictures on this page"), 400
+                elif mode == "everything":
+                    meta = extract_any()
+                    kinds = page_kinds(meta)
+                    run_any(EVERY_FORMAT, merge=True,
+                            thumbnail=("video" in kinds) or extras["cover"],
+                            subs=extras["subs"], text=extras["text"], ignore=True)
+                    if "audio" in kinds:
+                        run_any(AUDIO_FORMAT, ignore=True)
+                elif mode == "audio":
+                    run_any(AUDIO_FORMAT, thumbnail=extras["cover"], text=extras["text"],
+                            title_name=what == "song")
+                else:
+                    run_any(VIDEO_FORMAT, merge=True, thumbnail=extras["cover"],
+                            subs=extras["subs"], text=extras["text"])
+            except Exception as e:
+                failure = e
 
         files = sorted(
             f for f in os.listdir(tmp)
             if os.path.isfile(os.path.join(tmp, f)) and not f.endswith((".part", ".ytdl"))
         )
         if not files:
+            if failure is not None:
+                return jsonify(error=friendly(failure, what, mode)), 400
             return jsonify(error="Nothing found"), 404
 
         if len(files) == 1:
@@ -1645,10 +1733,10 @@ def download_response(url, browser, quality, extras, cookies, done=None):
 
 @app.post("/download")
 def download():
-    url, browser, quality, extras, cookies, error = read_request()
+    url, browser, mode, extras, cookies, error = read_request()
     if error:
         return jsonify(error=error), 400
-    return download_response(url, browser, quality, extras, cookies)
+    return download_response(url, browser, mode, extras, cookies)
 
 
 EXT_TTL = 300
@@ -1676,7 +1764,7 @@ def ext_check():
     """
     if not request.is_json:
         return jsonify(error="JSON required"), 415
-    url, browser, quality, extras, cookies, error = read_request()
+    url, browser, mode, extras, cookies, error = read_request()
     if error:
         return jsonify(error=error), 400
 
@@ -1688,20 +1776,41 @@ def ext_check():
             return jsonify(error=str(e)), 400
         return jsonify(ok=True)
 
-    with cookie_file(cookies) as cookiefile:
-        opts = {
-            **base_opts(browser, cookiefile),
-            "skip_download": True,
-            "extract_flat": "in_playlist",  # page-level check, no per-entry fetch
-            "socket_timeout": 20,
-        }
-        try:
+    # YouTube often rejects a forwarded browser session; the same link works
+    # anonymously, so a failure with cookies is retried without them.
+    def probe(b, c):
+        with cookie_file(c) as cookiefile:
+            opts = {
+                **base_opts(b, cookiefile),
+                "skip_download": True,
+                "socket_timeout": 20,
+            }
+            if mode == "video":
+                opts["extract_flat"] = "in_playlist"  # page-level check, no per-entry fetch
             with YoutubeDL(opts) as ydl:
-                meta = ydl.extract_info(url, download=False)
-        except Exception as e:
-            return jsonify(error=friendly(e, what_for(url))), 400
+                return ydl.extract_info(url, download=False)
+
+    try:
+        meta = probe(browser, cookies)
+    except Exception as e:
+        if is_youtube(url) and (cookies or browser):
+            try:
+                meta = probe("", "")
+            except Exception:
+                return jsonify(error=friendly(e, what_for(url), mode)), 400
+        else:
+            return jsonify(error=friendly(e, what_for(url), mode)), 400
     if not meta:
         return jsonify(error="Nothing found"), 404
+
+    if mode in ("image", "audio"):
+        kinds = page_kinds(meta)
+        if mode == "image" and "image" not in kinds:
+            entries = [e for e in meta.get("entries") or [] if e]
+            if not (entries[0] if entries else meta).get("thumbnail"):
+                return jsonify(error="No pictures on this page"), 400
+        if mode == "audio" and not ({"audio", "video"} & kinds):
+            return jsonify(error="No audio on this page"), 400
     return jsonify(ok=True)
 
 
@@ -1709,7 +1818,7 @@ def ext_check():
 def ext_ticket():
     if not request.is_json:
         return jsonify(error="JSON required"), 415
-    url, browser, quality, extras, cookies, error = read_request()
+    url, browser, mode, extras, cookies, error = read_request()
     if error:
         return jsonify(error=error), 400
 
@@ -1719,7 +1828,7 @@ def ext_ticket():
         EXT_JOBS[token] = {
             "url": url,
             "browser": browser,
-            "quality": quality,
+            "mode": mode,
             "extras": extras,
             "cookies": cookies,
             "at": time.time(),
@@ -1730,8 +1839,11 @@ def ext_ticket():
 @app.get("/ext/file/<token>")
 def ext_file(token):
     _ext_prune()
+    # Not popped: if the browser loses the connection it re-requests the same
+    # URL, and answering 404 would save that error as a stray file. The token
+    # expires with the 5-minute TTL instead.
     with EXT_LOCK:
-        job = EXT_JOBS.pop(token, None)
+        job = EXT_JOBS.get(token)
     if not job:
         return jsonify(error="Ticket expired"), 404
 
@@ -1753,7 +1865,7 @@ def ext_file(token):
             EXT_BUSY = max(0, EXT_BUSY - 1)
 
     return download_response(
-        job["url"], job["browser"], job["quality"], job["extras"], job["cookies"], done=release,
+        job["url"], job["browser"], job["mode"], job["extras"], job["cookies"], done=release,
     )
 
 

@@ -95,7 +95,7 @@ async function init() {
     );
     return;
   }
-  setMessage("Best quality is picked by default; change it above.");
+  setMessage("Best quality is picked automatically; choose what to save above.");
   if (!(await refreshStatus())) {
     setMessage("The app isn't running. Start it below, then press Download.", "bad");
   }
@@ -111,7 +111,7 @@ $("go").addEventListener("click", async () => {
     const res = await chrome.runtime.sendMessage({
       type: "grab",
       url: pageUrl,
-      quality: $("quality").value,
+      mode: $("mode").value,
     });
     if (res && res.ok) {
       setMessage("Download started — check the browser's downloads.", "good");

@@ -15,6 +15,7 @@ LAST = {}
 
 class FakeYDL:
     files = ["mp4"]
+    info = None
 
     def __init__(self, opts):
         self.opts = opts
@@ -27,6 +28,7 @@ class FakeYDL:
                 LAST["cookie_text"] = fh.read()
         LAST["cookies_from_browser"] = opts.get("cookiesfrombrowser")
         LAST["ydl"] = self
+        LAST.setdefault("passes", []).append(opts)
         self.tmp = os.path.dirname(opts["outtmpl"]) if "outtmpl" in opts else None
 
     def __enter__(self):
@@ -36,7 +38,9 @@ class FakeYDL:
         return False
 
     def extract_info(self, url, download=False):
-        return {"title": "x", "uploader": "someone", "duration": 3, "thumbnail": None}
+        info = {"title": "x", "uploader": "someone", "duration": 3, "thumbnail": None, "formats": []}
+        info.update(type(self).info or {})
+        return info
 
     def download(self, urls):
         for ext in type(self).files:
@@ -53,6 +57,20 @@ class FailYDL(FakeYDL):
 class InfoFailYDL(FakeYDL):
     def extract_info(self, url, download=False):
         raise RuntimeError("ERROR: [instagram:user] nasa: Unable to extract data")
+
+
+class CookieFailYDL(FakeYDL):
+    """Fails whenever browser cookies are supplied, like YouTube's session checks."""
+
+    def extract_info(self, url, download=False):
+        if self.opts.get("cookiefile") or self.opts.get("cookiesfrombrowser"):
+            raise RuntimeError("HTTP Error 403: Forbidden")
+        return super().extract_info(url, download)
+
+    def download(self, urls):
+        if self.opts.get("cookiefile") or self.opts.get("cookiesfrombrowser"):
+            raise RuntimeError("HTTP Error 403: Forbidden")
+        super().download(urls)
 
 
 class FakeHeaders:
@@ -85,6 +103,7 @@ class FakeResponse:
 class AppTests(unittest.TestCase):
     def setUp(self):
         self.client = app.app.test_client()
+        LAST.clear()
         with app.TABS_LOCK:
             app.TABS.clear()
         with app.EXT_LOCK:
@@ -113,7 +132,7 @@ class AppTests(unittest.TestCase):
             ({}, "Link not supported"),
             ({"url": "https://example.com/x"}, "Link not supported"),
             ({"url": "https://x.com/a", "browser": "netscape"}, "Unsupported browser"),
-            ({"url": "https://x.com/a", "quality": "4k"}, "Unsupported quality"),
+            ({"url": "https://x.com/a", "mode": "4k"}, "Unsupported type"),
         ]
         for body, error in cases:
             with self.subTest(body=body):
@@ -165,7 +184,7 @@ class AppTests(unittest.TestCase):
         with mock.patch.object(app, "YoutubeDL", FakeYDL):
             r = self.client.post(
                 "/download",
-                json={"url": "https://x.com/a", "quality": "best", "browser": "firefox", "cookies": cookies},
+                json={"url": "https://x.com/a", "mode": "video", "browser": "firefox", "cookies": cookies},
             )
             r.get_data()
         self.assertEqual(r.status_code, 200)
@@ -212,7 +231,7 @@ class AppTests(unittest.TestCase):
     def test_single_download_streams_and_cleans_up(self):
         FakeYDL.files = ["mp4"]
         with mock.patch.object(app, "YoutubeDL", FakeYDL):
-            r = self.client.post("/download", json={"url": "https://x.com/a", "quality": "best"})
+            r = self.client.post("/download", json={"url": "https://x.com/a"})
             data = r.get_data()
             self.assertEqual(r.status_code, 200)
             self.assertIn("abc123.mp4", r.headers.get("Content-Disposition"))
@@ -223,7 +242,7 @@ class AppTests(unittest.TestCase):
     def test_multi_file_download_returns_zip_and_cleans_up(self):
         FakeYDL.files = ["mp4", "webp"]
         with mock.patch.object(app, "YoutubeDL", FakeYDL):
-            r = self.client.post("/download", json={"url": "https://x.com/a", "quality": "best"})
+            r = self.client.post("/download", json={"url": "https://x.com/a"})
             data = r.get_data()
             self.assertEqual(r.status_code, 200)
             self.assertIn("aim-with-purpose.zip", r.headers.get("Content-Disposition"))
@@ -234,7 +253,7 @@ class AppTests(unittest.TestCase):
 
     def test_failed_download_cleans_temp(self):
         with mock.patch.object(app, "YoutubeDL", FailYDL):
-            r = self.client.post("/download", json={"url": "https://x.com/a", "quality": "best"})
+            r = self.client.post("/download", json={"url": "https://x.com/a"})
             self.assertEqual(r.status_code, 400)
             self.assertFalse(os.path.exists(LAST["ydl"].tmp))
 
@@ -255,7 +274,17 @@ class AppTests(unittest.TestCase):
         self.assertEqual(body, b"payload-mp4")
         self.assertEqual(app.EXT_BUSY, 0)
         self.assertFalse(os.path.exists(LAST["ydl"].tmp))
-        self.assertEqual(app.EXT_JOBS, {})
+
+        # A browser retry re-serves the file instead of saving a 404 as a file.
+        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            f = self.client.get("/ext/file/" + ticket["token"])
+            self.assertEqual(f.status_code, 200)
+            f.get_data()
+            f.close()
+        self.assertEqual(app.EXT_BUSY, 0)
+
+        app.EXT_JOBS[ticket["token"]]["at"] = 0
+        app._ext_prune()
         self.assertEqual(self.client.get("/ext/file/" + ticket["token"]).status_code, 404)
 
     def test_extension_ticket_converts_cookies(self):
@@ -311,29 +340,138 @@ class AppTests(unittest.TestCase):
         self.assertTrue(opts.get("skip_download"))
         self.assertEqual(opts.get("extract_flat"), "in_playlist")
 
-    def test_music_best_downloads_audio(self):
+    def test_media_modes_pick_formats(self):
         FakeYDL.files = ["mp4"]
         with mock.patch.object(app, "YoutubeDL", FakeYDL):
             r = self.client.post(
-                "/download", json={"url": "https://music.youtube.com/watch?v=abc", "quality": "best"}
+                "/download", json={"url": "https://music.youtube.com/watch?v=abc", "mode": "audio"}
             )
             r.get_data()
             r.close()
         opts = LAST["ydl"].opts
-        self.assertEqual(opts["format"], "bestaudio[ext=m4a]/bestaudio/best")
+        self.assertEqual(opts["format"], app.AUDIO_FORMAT)
         self.assertTrue(opts["outtmpl"].endswith("%(title)s.%(ext)s"))
         self.assertNotIn("merge_output_format", opts)
         self.assertNotIn("postprocessors", opts)
 
         with mock.patch.object(app, "YoutubeDL", FakeYDL):
             r = self.client.post(
-                "/download", json={"url": "https://www.youtube.com/watch?v=abc", "quality": "best"}
+                "/download", json={"url": "https://www.youtube.com/watch?v=abc", "mode": "audio"}
+            )
+            r.get_data()
+            r.close()
+        self.assertTrue(LAST["ydl"].opts["outtmpl"].endswith("%(id)s.%(ext)s"))
+
+        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            r = self.client.post(
+                "/download", json={"url": "https://www.youtube.com/watch?v=abc", "mode": "video"}
             )
             r.get_data()
             r.close()
         opts = LAST["ydl"].opts
-        self.assertEqual(opts["format"], app.QUALITY_FORMATS["best"])
+        self.assertEqual(opts["format"], app.VIDEO_FORMAT)
         self.assertEqual(opts["merge_output_format"], "mp4")
+
+    def test_image_mode_downloads_pictures(self):
+        class PhotoYDL(FakeYDL):
+            files = ["jpg"]
+            info = {"formats": [{"ext": "jpg", "vcodec": "none", "acodec": "none"}]}
+
+        with mock.patch.object(app, "YoutubeDL", PhotoYDL):
+            r = self.client.post("/download", json={"url": "https://x.com/a", "mode": "image"})
+            data = r.get_data()
+            self.assertEqual(r.status_code, 200)
+            self.assertIn("abc123.jpg", r.headers.get("Content-Disposition"))
+            self.assertEqual(data, b"payload-jpg")
+            r.close()
+        opts = LAST["ydl"].opts
+        self.assertEqual(opts["format"], app.IMAGE_FORMAT)
+        self.assertTrue(opts.get("ignoreerrors"))
+
+    def test_image_mode_falls_back_to_cover(self):
+        class VideoYDL(FakeYDL):
+            info = {
+                "thumbnail": "https://8.8.8.8/cover.jpg",
+                "formats": [{"ext": "mp4", "vcodec": "avc1", "acodec": "mp4a"}],
+            }
+
+        with mock.patch.object(app, "YoutubeDL", VideoYDL), \
+                mock.patch.object(app.urllib.request, "urlopen",
+                                  return_value=FakeResponse("https://8.8.8.8/cover.jpg")), \
+                mock.patch.object(app, "is_public_host", lambda h: True):
+            r = self.client.post("/download", json={"url": "https://x.com/a", "mode": "image"})
+            data = r.get_data()
+            self.assertEqual(r.status_code, 200)
+            self.assertIn("x.jpg", r.headers.get("Content-Disposition"))
+            self.assertEqual(data, b"img")
+            r.close()
+        self.assertTrue(all("format" not in o for o in LAST["passes"]))  # extraction only
+
+    def test_image_mode_without_pictures(self):
+        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            r = self.client.post("/download", json={"url": "https://x.com/a", "mode": "image"})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.get_json()["error"], "No pictures on this page")
+
+    def test_everything_downloads_media_and_audio(self):
+        class MixedYDL(FakeYDL):
+            info = {
+                "thumbnail": "https://8.8.8.8/cover.jpg",
+                "formats": [
+                    {"ext": "mp4", "vcodec": "avc1", "acodec": "none"},
+                    {"ext": "m4a", "vcodec": "none", "acodec": "mp4a"},
+                ],
+            }
+
+        with mock.patch.object(app, "YoutubeDL", MixedYDL):
+            r = self.client.post("/download", json={"url": "https://x.com/a", "mode": "everything"})
+            r.get_data()
+            self.assertEqual(r.status_code, 200)
+            r.close()
+        runs = [o for o in LAST["passes"] if "format" in o]
+        self.assertEqual(len(runs), 2)
+        first, second = runs
+        self.assertEqual(first["format"], app.EVERY_FORMAT)
+        self.assertTrue(first.get("writethumbnail"))
+        self.assertEqual(first["merge_output_format"], "mp4")
+        self.assertTrue(first.get("ignoreerrors"))
+        self.assertEqual(second["format"], app.AUDIO_FORMAT)
+        self.assertTrue(second.get("ignoreerrors"))
+
+    def test_everything_on_photo_post_skips_audio_pass(self):
+        class PhotoYDL(FakeYDL):
+            files = ["jpg"]
+            info = {"formats": [{"ext": "jpg", "vcodec": "none", "acodec": "none"}]}
+
+        with mock.patch.object(app, "YoutubeDL", PhotoYDL):
+            r = self.client.post("/download", json={"url": "https://x.com/a", "mode": "everything"})
+            self.assertEqual(r.status_code, 200)
+            self.assertIn("abc123.jpg", r.headers.get("Content-Disposition"))
+            r.get_data()
+            r.close()
+        runs = [o for o in LAST["passes"] if "format" in o]
+        self.assertEqual(len(runs), 1)
+        self.assertNotIn("writethumbnail", runs[0])
+
+    def test_ext_check_mode_feasibility(self):
+        class VideoYDL(FakeYDL):
+            info = {
+                "thumbnail": "https://8.8.8.8/cover.jpg",
+                "formats": [{"ext": "mp4", "vcodec": "avc1", "acodec": "mp4a"}],
+            }
+
+        with mock.patch.object(app, "YoutubeDL", VideoYDL):
+            r = self.client.post("/ext/check", json={"url": "https://x.com/a", "mode": "image"})
+        self.assertEqual(r.status_code, 200)  # the cover stands in for pictures
+        self.assertNotIn("extract_flat", LAST["ydl"].opts)
+
+        class PhotoYDL(FakeYDL):
+            info = {"formats": [{"ext": "jpg", "vcodec": "none", "acodec": "none"}]}
+
+        with mock.patch.object(app, "YoutubeDL", PhotoYDL):
+            r = self.client.post("/ext/check", json={"url": "https://x.com/a", "mode": "audio"})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.get_json()["error"], "No audio on this page")
 
     def test_instagram_profile_parsing(self):
         cases = {
@@ -371,7 +509,7 @@ class AppTests(unittest.TestCase):
             )
             self.assertEqual(r.status_code, 200)
 
-            r = self.client.post("/download", json={"url": "https://www.instagram.com/nasa/", "quality": "best"})
+            r = self.client.post("/download", json={"url": "https://www.instagram.com/nasa/"})
             body = r.get_data()
             self.assertEqual(r.status_code, 200)
             self.assertIn("nasa.jpg", r.headers.get("Content-Disposition"))
@@ -401,7 +539,7 @@ class AppTests(unittest.TestCase):
             return FakeResponse(req.full_url, "text/html", b"<html>login</html>")
 
         with mock.patch.object(app.urllib.request, "urlopen", login_wall):
-            r = self.client.post("/download", json={"url": "https://www.instagram.com/nasa/", "quality": "best"})
+            r = self.client.post("/download", json={"url": "https://www.instagram.com/nasa/"})
         self.assertEqual(r.status_code, 400)
         self.assertEqual(
             r.get_json()["error"],
@@ -426,7 +564,45 @@ class AppTests(unittest.TestCase):
             ),
             "YouTube is rate-limiting this browser login. Try again later, or sign out of YouTube in Edge",
         )
+        self.assertEqual(
+            app.friendly(Exception("Requested format is not available. Use --list-formats"), "song", "audio"),
+            "That song has no separate audio track",
+        )
+        self.assertEqual(
+            app.friendly(Exception("Requested format is not available"), mode="image"),
+            "No pictures on this page",
+        )
+        self.assertEqual(
+            app.friendly(Exception("Requested format is not available")),
+            "That video has no downloadable video",
+        )
         self.assertEqual(app.friendly(Exception("boom"), "song"), "Couldn't get that song")
+
+    def test_youtube_cookie_failure_retries_anonymously(self):
+        FakeYDL.files = ["mp4"]
+        cookies = "Cookie: SID=abc; SAPISID=xyz; HSID=def"
+        with mock.patch.object(app, "YoutubeDL", CookieFailYDL):
+            r = self.client.post(
+                "/ext/check", json={"url": "https://music.youtube.com/watch?v=abc", "cookies": cookies}
+            )
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.get_json(), {"ok": True})
+            self.assertIsNone(LAST["ydl"].opts.get("cookiefile"))
+
+            r = self.client.post(
+                "/download", json={"url": "https://music.youtube.com/watch?v=abc", "cookies": cookies}
+            )
+            data = r.get_data()
+            self.assertEqual(r.status_code, 200)
+            r.close()
+            self.assertIsNone(LAST["ydl"].opts.get("cookiefile"))
+            self.assertEqual(data, b"payload-mp4")
+
+            r = self.client.post(
+                "/info", json={"url": "https://music.youtube.com/watch?v=abc", "cookies": cookies}
+            )
+            self.assertEqual(r.status_code, 200)
+            self.assertIsNone(LAST["ydl"].opts.get("cookiefile"))
 
     def test_page_lifecycle(self):
         html = self.client.get("/").get_data(as_text=True)
