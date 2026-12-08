@@ -24,6 +24,7 @@ Get the latest **Aim-with-Purpose.exe** from the [Releases page](https://github.
 
 - **Paste one or many links** — process a whole list, one after another.
 - **Video or audio** — download video (up to best available, or 1080/720/480/360p) or extract audio as MP3/M4A.
+- **Pictures too** — photo posts and carousels come down as images, an Instagram **profile link saves the profile picture**, and Instagram stories (`/stories/<name>/…`) download with a logged-in session.
 - **Preview first** — fetch the site, account, duration, and thumbnail before downloading.
 - **Extras** — optionally save the cover image, subtitles (English/Indonesian when available), and the post caption.
 - **Edge auto-connect (Windows)** — sign in once in a separate Edge window; the app reads the session through Edge's own local debugging port and reuses it on later runs.

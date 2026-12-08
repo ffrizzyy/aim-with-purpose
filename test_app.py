@@ -1,8 +1,10 @@
 """Offline smoke tests for Aim with Purpose. Run: python -m unittest -v"""
 
 import io
+import json
 import os
 import unittest
+import urllib.error
 import zipfile
 from unittest import mock
 
@@ -294,7 +296,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(r.get_json()["error"], "Link not supported")
 
         with mock.patch.object(app, "YoutubeDL", InfoFailYDL):
-            r = self.client.post("/ext/check", json={"url": "https://www.instagram.com/nasa/"})
+            r = self.client.post("/ext/check", json={"url": "https://www.instagram.com/p/CxPTtJCPir6/"})
             self.assertEqual(r.status_code, 400)
             self.assertEqual(
                 r.get_json()["error"],
@@ -332,6 +334,99 @@ class AppTests(unittest.TestCase):
         opts = LAST["ydl"].opts
         self.assertEqual(opts["format"], app.QUALITY_FORMATS["best"])
         self.assertEqual(opts["merge_output_format"], "mp4")
+
+    def test_instagram_profile_parsing(self):
+        cases = {
+            "https://www.instagram.com/nasa/": "nasa",
+            "https://instagram.com/nasa": "nasa",
+            "https://www.instagram.com/nasa/?hl=en": "nasa",
+            "https://www.instagram.com/p/CxPTtJCPir6/": None,
+            "https://www.instagram.com/reel/ABC123/": None,
+            "https://www.instagram.com/stories/nasa/123456/": None,
+            "https://www.instagram.com/explore/tags/nasa/": None,
+            "https://example.com/nasa/": None,
+        }
+        for url, want in cases.items():
+            with self.subTest(url=url):
+                self.assertEqual(app.instagram_username(url), want)
+
+    def test_instagram_profile_picture(self):
+        api = json.dumps(
+            {"data": {"user": {"profile_pic_url_hd": "https://scontent.cdninstagram.com/pic.jpg"}}}
+        ).encode()
+        pic = b"\xff\xd8jpegdata"
+        calls = []
+
+        def fake_urlopen(req, timeout=None):
+            calls.append(req)
+            if "web_profile_info" in req.full_url:
+                return FakeResponse(req.full_url, "application/json", api)
+            return FakeResponse(req.full_url, "image/jpeg", pic)
+
+        with mock.patch.object(app.urllib.request, "urlopen", fake_urlopen), \
+                mock.patch.object(app, "is_public_host", lambda h: True):
+            r = self.client.post(
+                "/ext/check",
+                json={"url": "https://www.instagram.com/nasa/", "cookies": "Cookie: sessionid=abc; csrftoken=def"},
+            )
+            self.assertEqual(r.status_code, 200)
+
+            r = self.client.post("/download", json={"url": "https://www.instagram.com/nasa/", "quality": "best"})
+            body = r.get_data()
+            self.assertEqual(r.status_code, 200)
+            self.assertIn("nasa.jpg", r.headers.get("Content-Disposition"))
+            self.assertEqual(body, pic)
+            r.close()
+
+            info = self.client.post("/info", json={"url": "https://www.instagram.com/nasa/"})
+            data = info.get_json()
+
+        self.assertEqual(data["uploader"], "@nasa")
+        self.assertIsNone(data["duration"])
+        self.assertTrue(data["thumb"].startswith("data:image/jpeg;base64,"))
+        api_calls = [c for c in calls if "web_profile_info" in c.full_url]
+        self.assertEqual(len(api_calls), 3)
+        self.assertEqual(api_calls[0].get_header("Cookie"), "sessionid=abc; csrftoken=def")
+
+    def test_instagram_profile_errors(self):
+        def rate_limited(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, None)
+
+        with mock.patch.object(app.urllib.request, "urlopen", rate_limited):
+            r = self.client.post("/ext/check", json={"url": "https://www.instagram.com/nasa/"})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("rate-limiting", r.get_json()["error"])
+
+        def login_wall(req, timeout=None):
+            return FakeResponse(req.full_url, "text/html", b"<html>login</html>")
+
+        with mock.patch.object(app.urllib.request, "urlopen", login_wall):
+            r = self.client.post("/download", json={"url": "https://www.instagram.com/nasa/", "quality": "best"})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(
+            r.get_json()["error"],
+            "Instagram needs a login. Import cookies.txt or reuse a browser login",
+        )
+
+    def test_friendly_causes(self):
+        self.assertEqual(app.friendly(Exception("This video is DRM protected")), "That video is DRM-protected")
+        self.assertEqual(
+            app.friendly(Exception("This video is DRM protected"), "song"),
+            "That song is DRM-protected on YouTube Music. Try its regular YouTube video instead",
+        )
+        self.assertEqual(
+            app.friendly(Exception("The uploader has not made this video available in your country"), "song"),
+            "That song isn't available in your country",
+        )
+        self.assertEqual(
+            app.friendly(
+                Exception(
+                    "This content isn't available, try again later. The current session has been rate-limited by YouTube"
+                )
+            ),
+            "YouTube is rate-limiting this browser login. Try again later, or sign out of YouTube in Edge",
+        )
+        self.assertEqual(app.friendly(Exception("boom"), "song"), "Couldn't get that song")
 
     def test_page_lifecycle(self):
         html = self.client.get("/").get_data(as_text=True)

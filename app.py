@@ -28,11 +28,12 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 import webbrowser
 import zipfile
 from contextlib import contextmanager
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from flask import Flask, jsonify, request, send_file
 
@@ -994,7 +995,11 @@ def read_request():
     return url, browser, quality, extras, cookies, err
 
 
-def friendly(exc: Exception) -> str:
+def what_for(url: str) -> str:
+    return "song" if (urlparse(url).hostname or "").lower() == "music.youtube.com" else "video"
+
+
+def friendly(exc: Exception, what: str = "video") -> str:
     msg = re.sub(r"\x1b\[[0-9;]*m", "", str(exc)).lower()
     if "ffmpeg" in msg:
         return "Needs ffmpeg installed"
@@ -1006,9 +1011,97 @@ def friendly(exc: Exception) -> str:
         return "Couldn't read those cookies. Re-export cookies.txt"
     if "instagram" in msg:
         return "Instagram needs a login. Import cookies.txt or reuse a browser login"
+    if "drm protected" in msg:
+        if what == "song":
+            return "That song is DRM-protected on YouTube Music. Try its regular YouTube video instead"
+        return "That video is DRM-protected"
+    if "available in your country" in msg or "geo restricted" in msg or "geo-restricted" in msg:
+        return f"That {what} isn't available in your country"
+    if "rate-limited" in msg or "isn't available, try again later" in msg:
+        return "YouTube is rate-limiting this browser login. Try again later, or sign out of YouTube in Edge"
+    if "members-only" in msg or "join this channel" in msg:
+        return "That's a members-only upload — it needs the matching YouTube login"
+    if "video unavailable" in msg or "this video is unavailable" in msg or "has been removed" in msg or "no longer available" in msg:
+        return f"That {what} is private, removed, or region-locked"
     if any(k in msg for k in ("log in", "login", "sign in", "private", "not a bot", "captcha")):
         return "Needs a login. Import cookies.txt or reuse a browser login"
-    return "Couldn't get that video"
+    return f"Couldn't get that {what}"
+
+
+# --- Instagram profile pictures --------------------------------------------
+# yt-dlp only lists an account's posts; the profile picture itself needs the
+# web_profile_info endpoint that the site's own frontend calls.
+IG_PROFILE_RE = re.compile(
+    r"^https?://(?:www\.)?instagram\.com/(?P<user>[A-Za-z0-9._]{1,30})/?(?:[?#].*)?$", re.I
+)
+IG_RESERVED = {
+    "p", "reel", "reels", "tv", "stories", "explore", "accounts", "direct",
+    "about", "api", "graphql", "challenge", "developer", "legal", "privacy",
+    "terms", "session", "web", "emails", "s", "share", "invites",
+}
+IG_APP_ID = "936619743392459"
+IG_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
+)
+
+
+class ProfileError(Exception):
+    pass
+
+
+def instagram_username(url: str):
+    m = IG_PROFILE_RE.match((url or "").strip())
+    if not m:
+        return None
+    user = m.group("user")
+    return None if user.lower() in IG_RESERVED else user
+
+
+def netscape_cookies(text: str) -> dict:
+    jar = {}
+    for line in (text or "").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) >= 7:
+            jar[parts[5]] = parts[6]
+    return jar
+
+
+def instagram_pic_url(username: str, cookies: str) -> str:
+    """Return the HD profile picture URL for a public Instagram account."""
+    headers = {
+        "User-Agent": IG_UA,
+        "x-ig-app-id": IG_APP_ID,
+        "Accept": "*/*",
+        "Referer": f"https://www.instagram.com/{username}/",
+    }
+    jar = netscape_cookies(cookies)
+    if jar:
+        headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in jar.items())
+    api = f"https://www.instagram.com/api/v1/users/web_profile_info/?username={quote(username)}"
+    try:
+        req = urllib.request.Request(api, headers=headers)
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.loads(r.read(2_000_000))
+    except urllib.error.HTTPError as e:
+        if e.code == 429:
+            raise ProfileError("Instagram is rate-limiting right now. Try again in a few minutes")
+        if e.code == 404:
+            raise ProfileError("Username not found")
+        if e.code in (401, 403):
+            raise ProfileError("Instagram needs a login. Import cookies.txt or reuse a browser login")
+        raise ProfileError("Couldn't get that profile")
+    except ValueError:
+        raise ProfileError("Instagram needs a login. Import cookies.txt or reuse a browser login")
+    except Exception:
+        raise ProfileError("Couldn't get that profile")
+    user = ((data or {}).get("data") or {}).get("user") or {}
+    pic = user.get("profile_pic_url_hd") or user.get("profile_pic_url")
+    if not pic:
+        raise ProfileError("Username not found" if not user else "This profile has no public picture")
+    return pic
 
 
 # --- Edge auto-connect (Windows) -------------------------------------------
@@ -1352,25 +1445,33 @@ def reap_tabs():
             stop_for_good()
 
 
-def fetch_thumb(url):
-    """Download the thumbnail server-side (sites often block hotlinking) as a data URI."""
+def fetch_image(url, limit: int):
+    """Download an image from a public https host. Returns (bytes, mime) or None."""
     if not url or not url.startswith("https://"):
         return None
     if not is_public_host(urlparse(url).hostname or ""):
         return None
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=8) as r:
+        with urllib.request.urlopen(req, timeout=20) as r:
             final = urlparse(r.geturl())
             if final.scheme != "https" or not is_public_host(final.hostname or ""):
                 return None
             ctype = r.headers.get_content_type()
             if not ctype.startswith("image/"):
                 return None
-            raw = r.read(3_000_000)
-        return f"data:{ctype};base64,{base64.b64encode(raw).decode()}"
+            return r.read(limit), ctype
     except Exception:
         return None
+
+
+def fetch_thumb(url):
+    """Download the thumbnail server-side (sites often block hotlinking) as a data URI."""
+    got = fetch_image(url, 3_000_000)
+    if not got:
+        return None
+    raw, ctype = got
+    return f"data:{ctype};base64,{base64.b64encode(raw).decode()}"
 
 
 @app.get("/")
@@ -1419,6 +1520,14 @@ def info():
     if error:
         return jsonify(error=error), 400
 
+    user = instagram_username(url)
+    if user:
+        try:
+            pic = instagram_pic_url(user, cookies)
+        except ProfileError as e:
+            return jsonify(error=str(e)), 400
+        return jsonify(site=site_for(url), uploader="@" + user, duration=None, count=1, thumb=fetch_thumb(pic))
+
     with cookie_file(cookies) as cookiefile:
         opts = base_opts(browser, cookiefile)
         opts["skip_download"] = True
@@ -1426,7 +1535,7 @@ def info():
             with YoutubeDL(opts) as ydl:
                 meta = ydl.extract_info(url, download=False)
         except Exception as e:
-            return jsonify(error=friendly(e)), 400
+            return jsonify(error=friendly(e, what_for(url))), 400
 
     entries = [e for e in (meta.get("entries") or []) if e]
     first = entries[0] if entries else meta
@@ -1442,35 +1551,50 @@ def info():
 def download_response(url, browser, quality, extras, cookies, done=None):
     tmp = tempfile.mkdtemp(prefix="aim_with_purpose_")
     handed_off = False
-    # "Best" on a YouTube Music link means the song, not a 200+ MB video file.
-    music = (urlparse(url).hostname or "").lower() == "music.youtube.com"
-    music_audio = music and quality == "best"
+    what = what_for(url)
     try:
-        with cookie_file(cookies) as cookiefile:
-            opts = {
-                **base_opts(browser, cookiefile),
-                "outtmpl": os.path.join(tmp, "%(title)s.%(ext)s" if music_audio else "%(id)s.%(ext)s"),
-                "format": "bestaudio[ext=m4a]/bestaudio/best" if music_audio else QUALITY_FORMATS[quality],
-            }
-            if quality in AUDIO_CODECS:
-                opts["postprocessors"] = [
-                    {"key": "FFmpegExtractAudio", "preferredcodec": AUDIO_CODECS[quality], "preferredquality": "192"}
-                ]
-            elif not music_audio:
-                opts["merge_output_format"] = "mp4"
-
-            if extras["cover"]:
-                opts["writethumbnail"] = True
-            if extras["subs"]:
-                opts.update(writesubtitles=True, writeautomaticsub=True, subtitleslangs=["en", "id"])
-            if extras["text"]:
-                opts["writedescription"] = True
-
+        user = instagram_username(url)
+        if user:
+            # A profile link means "give me this account's picture".
             try:
-                with YoutubeDL(opts) as ydl:
-                    ydl.download([url])
-            except Exception as e:
-                return jsonify(error=friendly(e)), 400
+                pic = instagram_pic_url(user, cookies)
+            except ProfileError as e:
+                return jsonify(error=str(e)), 400
+            got = fetch_image(pic, 15_000_000)
+            if not got:
+                return jsonify(error="Couldn't download that profile picture"), 400
+            raw, ctype = got
+            ext = {"image/png": "png", "image/webp": "webp"}.get(ctype, "jpg")
+            with open(os.path.join(tmp, f"{user}.{ext}"), "wb") as fh:
+                fh.write(raw)
+        else:
+            # "Best" on a YouTube Music link means the song, not a 200+ MB video file.
+            music_audio = what == "song" and quality == "best"
+            with cookie_file(cookies) as cookiefile:
+                opts = {
+                    **base_opts(browser, cookiefile),
+                    "outtmpl": os.path.join(tmp, "%(title)s.%(ext)s" if music_audio else "%(id)s.%(ext)s"),
+                    "format": "bestaudio[ext=m4a]/bestaudio/best" if music_audio else QUALITY_FORMATS[quality],
+                }
+                if quality in AUDIO_CODECS:
+                    opts["postprocessors"] = [
+                        {"key": "FFmpegExtractAudio", "preferredcodec": AUDIO_CODECS[quality], "preferredquality": "192"}
+                    ]
+                elif not music_audio:
+                    opts["merge_output_format"] = "mp4"
+
+                if extras["cover"]:
+                    opts["writethumbnail"] = True
+                if extras["subs"]:
+                    opts.update(writesubtitles=True, writeautomaticsub=True, subtitleslangs=["en", "id"])
+                if extras["text"]:
+                    opts["writedescription"] = True
+
+                try:
+                    with YoutubeDL(opts) as ydl:
+                        ydl.download([url])
+                except Exception as e:
+                    return jsonify(error=friendly(e, what)), 400
 
         files = sorted(
             f for f in os.listdir(tmp)
@@ -1556,6 +1680,14 @@ def ext_check():
     if error:
         return jsonify(error=error), 400
 
+    user = instagram_username(url)
+    if user:
+        try:
+            instagram_pic_url(user, cookies)
+        except ProfileError as e:
+            return jsonify(error=str(e)), 400
+        return jsonify(ok=True)
+
     with cookie_file(cookies) as cookiefile:
         opts = {
             **base_opts(browser, cookiefile),
@@ -1567,7 +1699,7 @@ def ext_check():
             with YoutubeDL(opts) as ydl:
                 meta = ydl.extract_info(url, download=False)
         except Exception as e:
-            return jsonify(error=friendly(e)), 400
+            return jsonify(error=friendly(e, what_for(url))), 400
     if not meta:
         return jsonify(error="Nothing found"), 404
     return jsonify(ok=True)
