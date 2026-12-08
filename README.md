@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/ffrizzyy/aim-with-purpose/actions/workflows/tests.yml/badge.svg)](https://github.com/ffrizzyy/aim-with-purpose/actions/workflows/tests.yml)
 
-A local video downloader for Instagram, TikTok, X, Reddit, YouTube, Facebook, and 20+ other sites. It runs entirely on your own computer — no accounts, no cloud service, no analytics.
+A local downloader for Instagram, TikTok, X, Reddit, YouTube, Facebook, and 20+ other sites — plus documents (PDF, Word, Excel, slides) from journal pages, direct links, and Scribd previews. It runs entirely on your own computer — no accounts, no cloud service, no analytics.
 
 Built by **ffrizzy** with [Flask](https://flask.palletsprojects.com/) and [yt-dlp](https://github.com/yt-dlp/yt-dlp), packaged as a single Python file with an embedded web UI.
 
@@ -23,7 +23,8 @@ Get the latest **Aim-with-Purpose.exe** from the [Releases page](https://github.
 ## Features
 
 - **Paste one or many links** — every link downloads in parallel, always at the best available quality.
-- **Pick what to save** — **Video** (best video + audio, merged to MP4), **Audio** (best m4a/audio track), **Images** (the post's pictures, or the video's cover when there are none), or **Everything** (pictures, audio tracks, video, and cover, zipped together).
+- **Pick what to save** — **Video** (best video + audio, merged to MP4), **Audio** (best m4a/audio track), **Images** (the post's pictures, or the video's cover when there are none), **Files** (documents), or **Everything** (pictures, audio tracks, video, cover, and documents, zipped together).
+- **Documents too** — save PDFs, Word, Excel, PowerPoint, CSV, EPUB, and similar files. Paste a direct file link, or paste a **journal/article page** (arXiv, PubMed Central, publisher pages) and the app finds its PDFs in citation metadata and document links. **Scribd** pages are rebuilt into a PDF from the viewer's preview pages (text layers and page images) — good for study, preview-only by design.
 - **Pictures too** — photo posts and carousels come down as images, an Instagram **profile link saves the profile picture**, and Instagram stories (`/stories/<name>/…`) download with a logged-in session.
 - **Preview first** — fetch the site, account, duration, and thumbnail before downloading.
 - **Extras** — optionally save the cover image, subtitles (English/Indonesian when available), and the post caption.
@@ -33,7 +34,7 @@ Get the latest **Aim-with-Purpose.exe** from the [Releases page](https://github.
 - **Light and dark themes** — the sun/moon button swaps themes and remembers your choice. Black controls are glossy and white surfaces stay flat in both modes; the switch repaints every component at once.
 - **Privacy-friendly** — binds to `127.0.0.1` only, deletes its temporary files after each download, and only fetches thumbnails from public hosts.
 - **Stops with the tab** — close the last tab and the server shuts down within a few seconds, closing any Edge window it opened.
-- **One-click extension** — a toolbar popup for Edge/Chrome with an app-status check, a Video/Audio/Images/Everything picker, and a download button sends the page you're viewing (plus its cookies) to the local app. A **Run Aim with Purpose** button starts the app when it isn't running (after a one-time launcher install).
+- **One-click extension** — a toolbar popup for Edge/Chrome with an app-status check, a Video/Audio/Images/Files/Everything picker, and a download button sends the page you're viewing (plus its cookies) to the local app. A **Run Aim with Purpose** button starts the app when it isn't running (after a one-time launcher install).
 - **Single instance, always** — a Windows named mutex plus a `/health` probe make it impossible to run two servers; a second launch just opens the existing tab.
 - **Windows .exe** — a self-contained build for Windows 10/11: double-click and the UI opens. Nothing to install but ffmpeg.
 - **One-file app** — the entire front end (HTML/CSS/JS) is embedded in `app.py`.
@@ -54,9 +55,10 @@ Python packages used by the source app (installed automatically by the start scr
 flask>=3.1,<4
 yt-dlp
 websocket-client>=1.7
+pillow>=10
 ```
 
-Flask is capped below 4.0 so majors can't break the app silently. yt-dlp is intentionally left unpinned — site extractors change constantly, and only recent versions keep downloads working. Re-run `pip install -U yt-dlp` whenever a site stops working. `websocket-client` is used only by Edge auto-connect on Windows.
+Flask is capped below 4.0 so majors can't break the app silently. yt-dlp is intentionally left unpinned — site extractors change constantly, and only recent versions keep downloads working. Re-run `pip install -U yt-dlp` whenever a site stops working. `websocket-client` is used only by Edge auto-connect on Windows. Pillow (PIL) is used only to render Scribd preview pages into a PDF; everything else works without it.
 
 ## Quick start
 
@@ -90,7 +92,7 @@ The app opens **http://127.0.0.1:5000** in your browser automatically, and stops
 
 1. **Paste a link** into the field (or several links, one per line).
 2. Press **Enter** or the **→** button to **preview** the post.
-3. Choose **Video**, **Audio**, **Images**, or **Everything** — quality is always the best available.
+3. Choose **Video**, **Audio**, **Images**, **Files**, or **Everything** — quality is always the best available.
 4. Optionally enable **Cover**, **Subs**, or **Caption**.
 5. **Login-only post?** Open the **key menu** and pick the browser you are already signed into, choose **Edge (auto)** on Windows, or import a `cookies.txt` / paste a Cookie header. Apart from Edge (auto), the menu does not log you in — it borrows an existing session.
 6. Click **Download**. Multiple links download at the same time; anything that produces more than one file is delivered as `aim-with-purpose.zip`.
@@ -99,11 +101,11 @@ Browsers may ask permission to download multiple files when you process a long l
 
 The app lives only as long as its tab: closing the last open tab stops the server (and any Edge window it opened) after a few seconds. Reloading is fine — a reload registers the new page immediately. To start again, run `start.bat` / `start.sh` or the .exe.
 
-The controls share one system: the **Video / Audio / Images / Everything** switch picks the media kind; **Cover / Subs / Caption** are checkboxes; the **key menu** is the same dropdown component and controls session cookies.
+The controls share one system: the **Video / Audio / Images / Files / Everything** switch picks the media kind; **Cover / Subs / Caption** are checkboxes; the **key menu** is the same dropdown component and controls session cookies.
 
 ### Browser extension (one-click)
 
-The `extension/` folder is a Manifest V3 extension for Edge and Chrome. Click the toolbar icon to open a small window with the current page, an app status indicator, a **Save** picker (**Video · best** by default: Video, Audio, Images & covers, or Everything), and a **Download this page** button. The right-click item and `Alt+Shift+D` still send the page straight to the app as Video.
+The `extension/` folder is a Manifest V3 extension for Edge and Chrome. Click the toolbar icon to open a small window with the current page, an app status indicator, a **Save** picker (**Video · best** by default: Video, Audio, Images & covers, Files · documents, or Everything), and a **Download this page** button. The right-click item and `Alt+Shift+D` still send the page straight to the app as Video.
 
 The extension is a remote control, not a standalone downloader: it reads the current tab's URL and that site's cookies, hands them to the local app at `127.0.0.1:5000`, and the app runs yt-dlp. Aim with Purpose must be running the whole time and its tab must stay open. If the app stops mid-request, the browser shows a failed download (often "Couldn't download - Network issue") named after the one-time ticket code instead of the video title.
 
@@ -211,9 +213,15 @@ YouTube, Vimeo, Dailymotion, Twitch, Kick, Rumble, Odysee, Bilibili, Streamable
 
 SoundCloud, Bandcamp, Mixcloud
 
+### Docs
+
+Scribd, arXiv, PubMed Central, Europe PMC
+
 ### More
 
 Weibo, VK, OK, Imgur, 9GAG
+
+Document mode isn't limited to the Docs list: any public `http(s)` page works in **Files** mode, so paste a journal article, a course page, or a direct `.pdf`/`.docx`/`.xlsx` link from any site.
 
 ### Domains
 
@@ -247,6 +255,10 @@ Weibo, VK, OK, Imgur, 9GAG
 | Streamable | `streamable.com` |
 | Imgur | `imgur.com` |
 | 9GAG | `9gag.com` |
+| Scribd | `scribd.com` |
+| arXiv | `arxiv.org` |
+| PubMed Central | `pmc.ncbi.nlm.nih.gov` |
+| Europe PMC | `europepmc.org` |
 
 Because the engine is yt-dlp, many other sites work too — add them to `SITES` to enable them in the UI.
 
@@ -257,7 +269,8 @@ Because the engine is yt-dlp, many other sites work too — add them to `SITES` 
 | Mode | `video` | Best video + best audio, merged to MP4 |
 | | `audio` | Best audio track (M4A when offered) |
 | | `image` | The post's pictures, or the video's cover when the page has none |
-| | `everything` | Best video, separate audio track, pictures, and cover — zipped |
+| | `files` | Documents: a direct file link, or every PDF/Office file linked from an article page |
+| | `everything` | Best video, separate audio track, pictures, cover, and documents — zipped |
 | Extras | `cover` | Saves the thumbnail/cover image |
 | | `subs` | Saves subtitles + auto-captions (`en`, `id`) |
 | | `text` | Saves the post caption/description |
@@ -268,7 +281,9 @@ Notes:
 - Video output is merged to **MP4** (requires ffmpeg).
 - Several links in the box download in parallel.
 - Playlist links download only the linked video; multi-item posts and carousels are capped at **20 entries**.
-- A download that produces more than one file (carousel, extras enabled, or Everything mode) is returned as **`aim-with-purpose.zip`**.
+- Files mode accepts any public page and scans it for up to **10** documents (150 MB each); a direct document link downloads immediately. Cookies are only sent to links on the same host as the page you pasted.
+- **Scribd** documents are saved as a PDF of the viewer's preview pages — paste the normal document page, or its `/embeds/<id>/content?access_key=…` URL. The access key is read from the URL when present and discovered from the page otherwise. If Scribd doesn't expose the document, the app says so and asks for the embed URL.
+- A download that produces more than one file (carousel, several documents, extras enabled, or Everything mode) is returned as **`aim-with-purpose.zip`**.
 - Temp files are written to the OS temp directory and deleted immediately after the response.
 
 ## How it works
@@ -290,7 +305,8 @@ Browser saves it to your Downloads folder
 
 - The UI sends the link, chosen media type, extras, and optional browser name to the local server.
 - The browser extension does the same through a one-time ticket, then lets the browser's own download manager save the file.
-- The server validates the URL against the supported-domain list and the option values before invoking yt-dlp.
+- The server validates the URL against the supported-domain list and the option values before invoking yt-dlp. In **Files** and **Everything** modes any public page is accepted, because documents often live on sites that aren't in the list.
+- Document links are streamed straight back (size-capped, public hosts only). Article pages are scanned for citation-metadata PDFs and document links, and Scribd documents are rebuilt page by page with Pillow into a single PDF.
 - For previews, the thumbnail is downloaded server-side (many sites block hotlinking) and returned as a data URI. Only public hosts are fetched, and the response is capped at 3 MB.
 - Cookies, when selected, are read from your local browser by yt-dlp for that request only and are never stored by the app.
 
@@ -453,11 +469,13 @@ Keep the host at `127.0.0.1` unless you deliberately want other devices on your 
 | SmartScreen says "Windows protected your PC" | The .exe is unsigned. Choose **More info → Run anyway**, or build it yourself with `build_exe.bat`. |
 | A site stopped working in the .exe | The exe bundles yt-dlp at build time. Download the latest release, or run from source and `pip install -U yt-dlp`. |
 | Port 5000 already in use | Change `port=5000` near the bottom of `app.py` (source), or close the other copy of the app. |
+| Scribd says "Scribd didn't expose this document" | That page has no preview viewer. Open the document on Scribd, copy its Embed URL (the `/embeds/<id>/content?access_key=…` one) and paste that instead. |
+| Files mode finds no documents | The page likely loads file links with JavaScript. Paste the direct file link (right-click the file → Copy link) instead. |
 | App won't start | From source, run `pip install -r requirements.txt` and make sure Python 3.11+ is installed. For the .exe, make sure port 5000 is free and try again. |
 
 ## Building the Windows .exe
 
-[PyInstaller](https://pyinstaller.org/) bundles the server, yt-dlp, and websocket-client into one executable. On Windows, run:
+[PyInstaller](https://pyinstaller.org/) bundles the server, yt-dlp, websocket-client, and Pillow into one executable. On Windows, run:
 
 ```bat
 build_exe.bat
@@ -474,13 +492,13 @@ The result is `dist\Aim with Purpose.exe` (about 24 MB). It is built windowless,
 
 ## Testing
 
-The smoke tests run offline — yt-dlp downloads and thumbnail fetches are stubbed.
+The smoke tests run offline — yt-dlp downloads, thumbnail fetches, and document fetches are stubbed.
 
 ```bash
 python -m unittest -v
 ```
 
-Coverage: routing, input validation, media modes (video/audio/image/everything), security headers, Host checking, download streaming, ZIP output, temp-file cleanup, Edge cookie conversion/filtering, and tab-lifecycle tokens.
+Coverage: routing, input validation, media and document modes (video/audio/image/files/everything), direct-link and page-scan document downloads, Scribd preview assembly, security headers, Host checking, download streaming, ZIP output, temp-file cleanup, Edge cookie conversion/filtering, and tab-lifecycle tokens.
 
 The same suite runs in GitHub Actions on every push and pull request against Python 3.11, 3.12, 3.13, and 3.14 (see `.github/workflows/tests.yml`).
 

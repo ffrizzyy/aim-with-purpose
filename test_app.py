@@ -6,6 +6,7 @@ import os
 import unittest
 import urllib.error
 import zipfile
+from contextlib import contextmanager
 from unittest import mock
 
 import app
@@ -100,6 +101,73 @@ class FakeResponse:
         return self.body
 
 
+class DocHeaders:
+    def __init__(self, ctype, cd="", encoding=""):
+        self.map = {"Content-Disposition": cd, "Content-Encoding": encoding}
+        self.ctype = ctype
+
+    def get(self, name, default=None):
+        return self.map.get(name) or default
+
+    def get_content_type(self):
+        return self.ctype
+
+
+class DocResponse:
+    def __init__(self, url, ctype, body, cd="", encoding=""):
+        self.url, self.body, self.pos = url, body, 0
+        self.headers = DocHeaders(ctype, cd, encoding)
+
+    def geturl(self):
+        return self.url
+
+    def read(self, size=65536):
+        chunk = self.body[self.pos:self.pos + size]
+        self.pos += len(chunk)
+        return chunk
+
+    def close(self):
+        pass
+
+
+def jpeg_bytes(w=40, h=60, color=(200, 200, 200)):
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (w, h), color).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def doc_get(mapping):
+    """side_effect for app._get: URL -> DocResponse, unknown URL -> 404."""
+    def getter(url, cookies="", referer=None, timeout=40):
+        if url not in mapping:
+            raise app.DocError("That file was not found")
+        return mapping[url]
+    return getter
+
+
+@contextmanager
+def doc_mocks(mapping):
+    with mock.patch.object(app, "_get", side_effect=doc_get(mapping)), \
+            mock.patch.object(app, "is_public_host", return_value=True):
+        yield
+
+
+SCRIBD_SPANS = ('<div class="ff1" style="font-size:64px">'
+                '<span class=a style="left:100px;top:200px">Hello <span class=l6>page</span></span>'
+                "</div>")
+
+
+def scribd_body(pages, count=None, title="Test Doc"):
+    count = len(pages) if count is None else count
+    parts = [f'<script>new Scribd.EmbedsShow("#x", {{"document":{{"id":123,'
+             f'"page_count":{count},"title":"{title}"}}}});</script>']
+    for num, html in pages.items():
+        parts.append(f'<div class="outer_page only_ie6_border " id="outer_page_{num}">'
+                     f'<div class="newpage" id="page{num}">{html}</div></div>')
+    return "".join(parts)
+
+
 class AppTests(unittest.TestCase):
     def setUp(self):
         self.client = app.app.test_client()
@@ -125,7 +193,7 @@ class AppTests(unittest.TestCase):
 
     def test_site_groups(self):
         groups = {g["group"]: len(g["sites"]) for g in self.client.get("/sites").get_json()}
-        self.assertEqual(groups, {"Social": 11, "Video": 9, "Audio": 3, "More": 5})
+        self.assertEqual(groups, {"Social": 11, "Video": 9, "Audio": 3, "Docs": 4, "More": 5})
 
     def test_validation_errors(self):
         cases = [
@@ -718,6 +786,163 @@ class AppTests(unittest.TestCase):
         self.assertIn("instagram.com\tFALSE\t/\tFALSE\t2147483647\tdatr\tx", text)
         self.assertIn("\tbad\tab", text)
         self.assertNotIn("\n\t", text)
+
+    def test_document_urls_and_modes(self):
+        self.assertTrue(app.is_doc_url("https://example.org/a/report.pdf"))
+        self.assertTrue(app.is_doc_url("https://example.org/SHEET.XLSX?x=1"))
+        self.assertFalse(app.is_doc_url("https://example.org/article"))
+        self.assertTrue(app.is_scribd("https://www.scribd.com/document/1/x"))
+        self.assertIn("files", app.MODES)
+
+        pdf = b"%PDF-1.4 report"
+        mapping = {"https://example.org/report.pdf": DocResponse(
+            "https://example.org/report.pdf", "application/pdf", pdf,
+            cd='attachment; filename="Annual Report.pdf"')}
+        with doc_mocks(mapping):
+            r = self.client.post("/download", json={
+                "url": "https://example.org/report.pdf", "mode": "files"})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.get_data()[:4], b"%PDF")
+            self.assertIn("Annual Report.pdf", r.headers["Content-Disposition"])
+
+    def test_page_scan_downloads_linked_documents(self):
+        page = ("<html><body><a href='/files/one.pdf'>one</a>"
+                "<a href='https://files.example.org/two.docx'>two</a>"
+                "<a href='/about'>about</a></body></html>")
+        mapping = {
+            "https://journal.example.org/article": DocResponse(
+                "https://journal.example.org/article", "text/html", page.encode()),
+            "https://journal.example.org/files/one.pdf": DocResponse(
+                "https://journal.example.org/files/one.pdf", "application/pdf", b"%PDF-one"),
+            "https://files.example.org/two.docx": DocResponse(
+                "https://files.example.org/two.docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                b"docx"),
+        }
+        with doc_mocks(mapping):
+            r = self.client.post("/download", json={
+                "url": "https://journal.example.org/article", "mode": "files"})
+            self.assertEqual(r.status_code, 200)
+            data = r.get_data()
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            self.assertEqual(sorted(zf.namelist()), ["one.pdf", "two.docx"])
+
+    def test_page_scan_without_documents(self):
+        page = b"<html><a href='/about'>about</a></html>"
+        mapping = {"https://journal.example.org/x": DocResponse(
+            "https://journal.example.org/x", "text/html", page)}
+        with doc_mocks(mapping):
+            r = self.client.post("/download", json={
+                "url": "https://journal.example.org/x", "mode": "files"})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.get_json()["error"], "No documents on this page")
+
+    def test_citation_pdf_and_arxiv_links(self):
+        page = ('<html><head><meta name="citation_pdf_url" content="/pdf/2401.00001">'
+                "</head></html>")
+        mapping = {
+            "https://arxiv.org/abs/2401.00001": DocResponse(
+                "https://arxiv.org/abs/2401.00001", "text/html", page.encode()),
+            "https://arxiv.org/pdf/2401.00001": DocResponse(
+                "https://arxiv.org/pdf/2401.00001", "application/pdf", b"%PDF-arxiv"),
+        }
+        with doc_mocks(mapping):
+            r = self.client.post("/download", json={
+                "url": "https://arxiv.org/abs/2401.00001", "mode": "files"})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.get_data(), b"%PDF-arxiv")
+
+    def test_scribd_embed_assembles_pdf(self):
+        strip = jpeg_bytes(120, 60)
+        page1 = ('<div class=text_layer>' + SCRIBD_SPANS + "</div>"
+                 '<div class=image_layer><img class="absimg" '
+                 'style="left:100px;top:500px;width:400px;height:200px;clip:rect(1px 2px 3px 1px)" '
+                 'orig="http://html.scribd.com/abc/images/1-deadbeef.jpg"/></div>')
+        page2 = SCRIBD_SPANS + ('<script>docManager.addPage({contentUrl: '
+                                '"https://html.scribdassets.com/abc/pages/2-cafebabe.jsonp"});</script>')
+        page2_jsonp = ('window.page2_callback(["<div class=\\"newpage\\" id=\\"page2\\">'
+                       + SCRIBD_SPANS.replace('"', '\\"') + '</div>"]);')
+        embed = "https://www.scribd.com/embeds/123/content?start_page=1&view_mode=scroll&access_key=key-abc"
+        mapping = {
+            embed: DocResponse(embed, "text/html", scribd_body({1: page1, 2: page2}).encode()),
+            "https://html.scribdassets.com/abc/images/1-deadbeef.jpg": DocResponse(
+                "https://html.scribdassets.com/abc/images/1-deadbeef.jpg", "image/jpeg", strip),
+            "https://html.scribdassets.com/abc/pages/2-cafebabe.jsonp": DocResponse(
+                "https://html.scribdassets.com/abc/pages/2-cafebabe.jsonp",
+                "text/javascript", page2_jsonp.encode()),
+        }
+        with doc_mocks(mapping):
+            r = self.client.post("/download", json={"url": embed, "mode": "files"})
+            self.assertEqual(r.status_code, 200)
+            data = r.get_data()
+        self.assertTrue(data.startswith(b"%PDF-1.4"))
+        self.assertIn(b"/Count 2", data)
+        self.assertEqual(data.count(b"/Type /Page "), 2)
+        self.assertIn("Test Doc.pdf", r.headers["Content-Disposition"])
+
+    def test_scribd_text_only_document(self):
+        embed = ("https://www.scribd.com/embeds/9/content?"
+                 "start_page=1&view_mode=scroll&access_key=key-x")
+        body = scribd_body({1: SCRIBD_SPANS})
+        mapping = {embed: DocResponse(embed, "text/html", body.encode())}
+        with doc_mocks(mapping):
+            r = self.client.post("/download", json={"url": embed, "mode": "files"})
+            self.assertEqual(r.status_code, 200)
+            data = r.get_data()
+        self.assertIn(b"/Count 1", data)
+
+    def test_scribd_without_pages_explains_embed_url(self):
+        embed = "https://www.scribd.com/document/5/some-doc"
+        mapping = {embed: DocResponse(embed, "text/html", b"<html>nothing</html>"),
+                   "https://www.scribd.com/embeds/5/content?start_page=1&view_mode=scroll":
+                       DocResponse("https://www.scribd.com/embeds/5/content",
+                                   "text/html", b"<html>nothing</html>")}
+        with doc_mocks(mapping):
+            r = self.client.post("/download", json={"url": embed, "mode": "files"})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Embed URL", r.get_json()["error"])
+
+    def test_ext_check_files_mode(self):
+        page = b"<html><a href='/paper.pdf'>paper</a></html>"
+        mapping = {
+            "https://journal.example.org/a": DocResponse(
+                "https://journal.example.org/a", "text/html", page),
+            "https://example.org/paper.pdf": DocResponse(
+                "https://example.org/paper.pdf", "application/pdf", b"%PDF"),
+        }
+        with doc_mocks(mapping):
+            r = self.client.post("/ext/check", json={
+                "url": "https://journal.example.org/a", "mode": "files"})
+            self.assertEqual(r.get_json(), {"ok": True})
+            r = self.client.post("/ext/check", json={
+                "url": "https://example.org/paper.pdf", "mode": "files"})
+            self.assertEqual(r.get_json(), {"ok": True})
+
+        empty = {"https://journal.example.org/b": DocResponse(
+            "https://journal.example.org/b", "text/html", b"<html></html>")}
+        with doc_mocks(empty):
+            r = self.client.post("/ext/check", json={
+                "url": "https://journal.example.org/b", "mode": "files"})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.get_json()["error"], "No documents on this page")
+
+    def test_everything_includes_documents(self):
+        page = b"<html><a href='/brief.pdf'>brief</a></html>"
+        mapping = {
+            "https://journal.example.org/post": DocResponse(
+                "https://journal.example.org/post", "text/html", page),
+            "https://journal.example.org/brief.pdf": DocResponse(
+                "https://journal.example.org/brief.pdf", "application/pdf", b"%PDF-brief"),
+        }
+        FakeYDL.files = ["mp4"]
+        with mock.patch.object(app, "YoutubeDL", FakeYDL), doc_mocks(mapping):
+            r = self.client.post("/download", json={
+                "url": "https://journal.example.org/post", "mode": "everything"})
+            self.assertEqual(r.status_code, 200)
+            data = r.get_data()
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            names = sorted(zf.namelist())
+        self.assertEqual(names, ["abc123.mp4", "brief.pdf"])
 
     def test_edge_cookie_filter_and_login_detection(self):
         cookies = [

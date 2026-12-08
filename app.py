@@ -15,6 +15,9 @@ Only download content you own or have permission to save.
 """
 
 import base64
+import gzip
+import html as html_lib
+import io
 import ipaddress
 import json
 import os
@@ -32,8 +35,14 @@ import urllib.error
 import urllib.request
 import webbrowser
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urljoin, urlparse
+
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:  # source runs without Pillow; documents still work, Scribd does not
+    Image = ImageDraw = ImageFont = None
 
 from flask import Flask, jsonify, request, send_file
 
@@ -248,9 +257,9 @@ try {
   :root[data-theme="light"] .theme .moon { display: block; }
 
   /* media type switch */
-  .seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; padding: 4px; border-radius: 18px; }
+  .seg { display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px; padding: 4px; border-radius: 18px; }
   .seg button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; height: 56px;
-                padding: 0 2px; border: 0; border-radius: 14px; background: none; color: var(--fg-dim); font-size: 11.5px; line-height: 1; }
+                padding: 0 1px; border: 0; border-radius: 14px; background: none; color: var(--fg-dim); font-size: 10.5px; line-height: 1; white-space: nowrap; }
   .seg button[aria-pressed="true"] { background: var(--primary-fill); box-shadow: inset 0 1px 0 var(--primary-top); color: var(--primary-fg); font-weight: 600; }
 
   /* dropdowns */
@@ -447,6 +456,7 @@ try {
     <button id="mVideo" aria-pressed="true"><svg class="ico" aria-hidden="true"><use href="#i-film"/></svg>Video</button>
     <button id="mAudio" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-music"/></svg>Audio</button>
     <button id="mImage" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-image"/></svg>Images</button>
+    <button id="mFile" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-text"/></svg>Files</button>
     <button id="mAll" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-layers"/></svg>Everything</button>
   </div>
 
@@ -613,10 +623,25 @@ function updateTag() {
   if (name) { const chip = document.querySelector('.s[data-name="' + name + '"]'); if (chip) chip.classList.add('on'); }
 }
 
+const checkDocs = async link => {
+  const res = await fetch('/ext/check', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({url: link, mode: 'files', browser: browserValue(), cookies}),
+  });
+  const d = await res.json();
+  if (!res.ok) throw new Error(d.error || 'Could not check that link');
+};
+
 async function preview() {
   const links = getLinks();
   if (!links.length) return setStatus('err', 'Paste a link');
   busy(true); setStatus('busy', 'Looking…');
+  if (mode === 'files') {
+    try { await checkDocs(links[0]); $('preview').classList.remove('show'); setStatus('ok', 'Document ready — press Download'); }
+    catch (e) { setStatus('err', e.message); }
+    finally { busy(false); }
+    return;
+  }
   try {
     const d = await apiInfo(opts(links[0]));
     if (d.thumb) { $('thumb').src = d.thumb; $('thumb').style.visibility = 'visible'; }
@@ -628,8 +653,12 @@ async function preview() {
     $('cntRow').hidden = !(d.count > 1);
     $('preview').classList.add('show');
     setStatus('');
-  } catch (e) { setStatus('err', e.message); }
-  finally { busy(false); }
+  } catch (e) {
+    if (mode === 'everything') {
+      try { await checkDocs(links[0]); $('preview').classList.remove('show'); setStatus('ok', 'Documents ready — press Download'); }
+      catch { setStatus('err', e.message); }
+    } else setStatus('err', e.message);
+  } finally { busy(false); }
 }
 
 async function save() {
@@ -653,7 +682,7 @@ async function save() {
   busy(false);
 }
 
-const MODE_BUTTONS = {video: 'mVideo', audio: 'mAudio', image: 'mImage', everything: 'mAll'};
+const MODE_BUTTONS = {video: 'mVideo', audio: 'mAudio', image: 'mImage', files: 'mFile', everything: 'mAll'};
 function setMode(m) {
   mode = m;
   Object.entries(MODE_BUTTONS).forEach(([key, id]) => $(id).setAttribute('aria-pressed', key === m));
@@ -804,6 +833,8 @@ SITES = {
     "bilibili.com": "Bilibili", "b23.tv": "Bilibili", "weibo.com": "Weibo", "vk.com": "VK", "ok.ru": "OK",
     "soundcloud.com": "SoundCloud", "bandcamp.com": "Bandcamp", "mixcloud.com": "Mixcloud",
     "streamable.com": "Streamable", "imgur.com": "Imgur", "9gag.com": "9GAG",
+    "scribd.com": "Scribd", "arxiv.org": "arXiv",
+    "pmc.ncbi.nlm.nih.gov": "PubMed Central", "europepmc.org": "Europe PMC",
 }
 
 # Display order for the "Works with" list; sites not listed here go under "More".
@@ -813,9 +844,10 @@ GROUPS = {
     "Video": ["YouTube", "Vimeo", "Dailymotion", "Twitch", "Kick", "Rumble", "Odysee",
               "Bilibili", "Streamable"],
     "Audio": ["SoundCloud", "Bandcamp", "Mixcloud"],
+    "Docs": ["Scribd", "arXiv", "PubMed Central", "Europe PMC"],
 }
 
-MODES = {"video", "audio", "image", "everything"}
+MODES = {"video", "audio", "image", "files", "everything"}
 # Best rendition of each kind; the everything pass also matches image-only posts.
 VIDEO_FORMAT = "bestvideo*+bestaudio/best"
 EVERY_FORMAT = "bestvideo*+bestaudio/best*"
@@ -947,7 +979,10 @@ def read_request():
     cookies = cookies.strip()
 
     err = None
-    if not site_for(url):
+    parsed = urlparse(url)
+    doc_page = (mode in ("files", "everything") and parsed.scheme in ("http", "https")
+                and bool(parsed.hostname))
+    if not site_for(url) and not is_doc_url(url) and not doc_page:
         err = "Link not supported"
     elif browser not in ("", "chrome", "firefox", "edge", "safari"):
         err = "Unsupported browser"
@@ -958,9 +993,10 @@ def read_request():
     elif cookies:
         first = cookies.split("\n", 1)[0].lower()
         if "netscape" not in first and "http cookie file" not in first:
+            domain = matched_domain(url) or (urlparse(url).hostname or "")
             converted = (
-                header_to_netscape(cookies, matched_domain(url))
-                if "\n" not in cookies and "\t" not in cookies and "=" in cookies
+                header_to_netscape(cookies, domain)
+                if "\n" not in cookies and "\t" not in cookies and "=" in cookies and domain
                 else None
             )
             if converted:
@@ -980,6 +1016,8 @@ def is_youtube(url: str) -> bool:
 
 
 def friendly(exc: Exception, what: str = "video", mode: str = "video") -> str:
+    if isinstance(exc, DocError):
+        return str(exc)
     msg = re.sub(r"\x1b\[[0-9;]*m", "", str(exc)).lower()
     if "ffmpeg" in msg:
         return "Needs ffmpeg installed"
@@ -1042,6 +1080,519 @@ def page_kinds(meta) -> set:
 def safe_name(text: str, fallback: str = "cover") -> str:
     name = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", text or "").strip()
     return name[:120].strip() or fallback
+
+
+# --- Documents -------------------------------------------------------------
+# Direct file links, documents linked from any page (journals, course sites),
+# and Scribd previews assembled from the viewer's own page images.
+DOC_EXTS = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+            ".csv", ".txt", ".rtf", ".odt", ".ods", ".odp", ".epub"}
+DOC_TYPES = {
+    "application/pdf": ".pdf",
+    "application/msword": ".doc",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.ms-excel": ".xls",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.ms-powerpoint": ".ppt",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+    "text/csv": ".csv",
+    "text/plain": ".txt",
+    "application/epub+zip": ".epub",
+    "application/rtf": ".rtf",
+    "application/vnd.oasis.opendocument.text": ".odt",
+    "application/vnd.oasis.opendocument.spreadsheet": ".ods",
+    "application/vnd.oasis.opendocument.presentation": ".odp",
+}
+DOC_HTML_TYPES = {"text/html", "application/xhtml+xml"}
+DOC_LIMIT = 150_000_000
+DOC_MAX_LINKS = 10
+DOC_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+          "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
+LINK_ATTR = re.compile(r'(?:href|content)\s*=\s*["\']([^"\']+)["\']', re.I)
+HTML_TOKEN = re.compile(r"<(/?)(\w+)([^>]*)>", re.S)
+
+
+class DocError(Exception):
+    """A document failure whose message is already user-facing."""
+
+
+def is_doc_url(url: str) -> bool:
+    try:
+        return os.path.splitext(urlparse(url).path)[1].lower() in DOC_EXTS
+    except ValueError:
+        return False
+
+
+def is_scribd(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return host == "scribd.com" or host.endswith(".scribd.com")
+
+
+def _public_url(url: str) -> bool:
+    try:
+        p = urlparse(url)
+    except ValueError:
+        return False
+    return p.scheme in ("http", "https") and bool(p.hostname) and is_public_host(p.hostname)
+
+
+def _cookie_header(cookies: str, url: str, page_url: str) -> str:
+    """Cookies for url, but never for a third-party host linked off the page."""
+    jar = netscape_cookies(cookies)
+    host = (urlparse(url).hostname or "").lower()
+    page = (urlparse(page_url).hostname or "").lower()
+    if not jar or not host or not page:
+        return ""
+    if host == page or host.endswith("." + page) or page.endswith("." + host):
+        return "; ".join(f"{k}={v}" for k, v in jar.items())
+    return ""
+
+
+def _get(url, cookies="", referer=None, timeout=40):
+    if not _public_url(url):
+        raise DocError("That link isn't on a public host")
+    headers = {"User-Agent": DOC_UA, "Accept": "*/*"}
+    if cookies:
+        headers["Cookie"] = cookies
+    if referer:
+        headers["Referer"] = referer
+    try:
+        return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout)
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 402, 403):
+            raise DocError("That file needs a login or isn't shared publicly")
+        if e.code == 404:
+            raise DocError("That file was not found")
+        raise DocError("That site refused the download")
+    except DocError:
+        raise
+    except Exception:
+        raise DocError("Couldn't reach that site")
+
+
+def _read(resp, limit: int):
+    """Read a whole response (gzip-aware), enforcing the size cap. Closes it."""
+    try:
+        final = resp.geturl()
+        if not _public_url(final):
+            raise DocError("That link redirected off a public host")
+        chunks, total = [], 0
+        while True:
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise DocError("That file is too large")
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+        if "gzip" in (resp.headers.get("Content-Encoding") or "").lower():
+            raw = gzip.decompress(raw)
+        return raw, final, (resp.headers.get_content_type() or "").lower()
+    finally:
+        resp.close()
+
+
+def _cd_filename(header: str) -> str:
+    m = re.search(r"filename\*\s*=\s*(?:UTF-8'')?([^;]+)", header or "", re.I)
+    if not m:
+        m = re.search(r'filename\s*=\s*"?([^";]+)"?', header or "", re.I)
+    return m.group(1).strip().strip('"') if m else ""
+
+
+def _doc_name(url: str, ctype: str, cd: str) -> str:
+    cand = urllib.parse.unquote(_cd_filename(cd)) or urllib.parse.unquote(
+        os.path.basename(urlparse(url).path))
+    ext = os.path.splitext(cand)[1].lower()
+    if ext in DOC_EXTS:
+        return safe_name(cand, "document" + ext)
+    guessed = DOC_TYPES.get(ctype) or ext
+    if not guessed:
+        return ""
+    return safe_name(os.path.splitext(cand)[0] + guessed, "document" + guessed)
+
+
+def _unique_path(path: str) -> str:
+    base, ext = os.path.splitext(path)
+    n = 1
+    while os.path.exists(path):
+        path = f"{base}-{n}{ext}"
+        n += 1
+    return path
+
+
+def fetch_document(url: str, page_url: str, cookies: str, out_dir: str):
+    """Save one document. Returns ("file", name) or ("page", html, final_url)."""
+    resp = _get(url, _cookie_header(cookies, url, page_url),
+                referer=page_url if page_url != url else None)
+    ctype = (resp.headers.get_content_type() or "").lower()
+    if not ctype or ctype in DOC_HTML_TYPES:
+        raw, final, _ = _read(resp, 8_000_000)
+        return ("page", raw.decode("utf-8", "replace"), final)
+    name = _doc_name(resp.geturl(), ctype, resp.headers.get("Content-Disposition"))
+    if not name:
+        resp.close()
+        raise DocError("That link isn't a document")
+    raw, _, _ = _read(resp, DOC_LIMIT)
+    path = _unique_path(os.path.join(out_dir, name))
+    with open(path, "wb") as fh:
+        fh.write(raw)
+    return ("file", os.path.basename(path))
+
+
+def _arxiv_pdf(url: str) -> bool:
+    p = urlparse(url)
+    return (p.hostname or "").lower() == "arxiv.org" and p.path.startswith("/pdf/")
+
+
+def find_doc_links(page_url: str, page_html: str):
+    """Document links on a page: hrefs, meta citation_pdf_url, arXiv PDFs."""
+    found = []
+    for m in LINK_ATTR.finditer(page_html or ""):
+        raw = html_lib.unescape(m.group(1)).strip()
+        if not raw or raw.startswith(("#", "javascript:", "mailto:", "data:")):
+            continue
+        try:
+            target = urljoin(page_url, raw)
+        except ValueError:
+            continue
+        if urlparse(target).scheme not in ("http", "https"):
+            continue
+        if (is_doc_url(target) or _arxiv_pdf(target)) and target not in found:
+            found.append(target)
+    return found[:DOC_MAX_LINKS]
+
+
+def collect_documents(url: str, cookies: str, out_dir: str):
+    """Save every document reachable from url into out_dir. Error message or None."""
+    if is_scribd(url):
+        try:
+            scribd_pdf(url, cookies, out_dir)
+        except DocError as e:
+            return str(e)
+        except Exception:
+            return "Couldn't get that Scribd document"
+        return None
+    try:
+        first = fetch_document(url, url, cookies, out_dir)
+    except DocError as e:
+        return str(e)
+    if first[0] == "file":
+        return None
+    links = find_doc_links(first[2], first[1])
+    if not links:
+        return "No documents on this page"
+    saved, first_error = 0, None
+    for link in links:
+        try:
+            got = fetch_document(link, first[2], cookies, out_dir)
+        except DocError as e:
+            first_error = first_error or str(e)
+            continue
+        except Exception:
+            continue
+        if got[0] == "file":
+            saved += 1
+    if not saved:
+        return first_error or "No documents on this page"
+    return None
+
+
+def check_documents(url: str, cookies: str):
+    """Preflight for the extension: raise DocError unless something is downloadable."""
+    if is_scribd(url):
+        scribd_probe(url, cookies)
+        return
+    resp = _get(url, _cookie_header(cookies, url, url))
+    ctype = (resp.headers.get_content_type() or "").lower()
+    if ctype and ctype not in DOC_HTML_TYPES:
+        resp.close()
+        return
+    raw, final, _ = _read(resp, 6_000_000)
+    if not find_doc_links(final, raw.decode("utf-8", "replace")):
+        raise DocError("No documents on this page")
+
+
+# Scribd's viewer keeps every page in the embed HTML: image pages link full
+# page scans, text pages ship a positioned text layer. Both become a PDF.
+SCRIBD_ID = re.compile(r"scribd\.com/(?:document|embeds)/(\d+)", re.I)
+SCRIBD_KEY = re.compile(r"access_key=(key-[A-Za-z0-9]+)")
+SCRIBD_PAGE_KEY = re.compile(r'access_?key["\']?\s*[:=]\s*["\'](key-[A-Za-z0-9]+)')
+SCRIBD_TITLE = re.compile(r'"document":\{"id":\d+,"page_count":\d+,"title":"((?:[^"\\]|\\.)*)"')
+SCRIBD_COUNT = re.compile(r'"page_count":(\d+)')
+SCRIBD_CONTENT = re.compile(
+    r'contentUrl:\s*"(?:https?:)?//html\.scribd(?:assets)?\.com/([^"]+?/pages/(\d+)-[0-9a-f]+)\.jsonp"',
+    re.I)
+SCRIBD_MISSING = ("Scribd didn't expose this document. Open it, copy its Embed URL "
+                  "(the /embeds/... one with access_key), and paste that here")
+
+
+def _scribd_text(raw: str) -> str:
+    text = html_lib.unescape(raw or "")
+    return re.sub(r"[\ufffd\uf0b7]", "", text).strip()
+
+
+def scribd_embed(url: str, cookies: str):
+    """Fetch the embed viewer HTML, finding the access key when it isn't in url."""
+    m = SCRIBD_ID.search(url)
+    if not m:
+        raise DocError("That link isn't a Scribd document")
+    doc_id = m.group(1)
+    key = SCRIBD_KEY.search(url)
+    if not key:
+        try:
+            page_url = url if "/document/" in url else f"https://www.scribd.com/document/{doc_id}"
+            raw, _, _ = _read(_get(page_url, _cookie_header(cookies, page_url, page_url)), 12_000_000)
+            body = raw.decode("utf-8", "replace")
+            key = SCRIBD_PAGE_KEY.search(body) or SCRIBD_KEY.search(body)
+        except DocError:
+            key = None
+    params = "start_page=1&view_mode=scroll"
+    if key:
+        params += "&access_key=" + key.group(1)
+    embed = f"https://www.scribd.com/embeds/{doc_id}/content?{params}"
+    raw, _, ctype = _read(_get(embed, _cookie_header(cookies, embed, embed),
+                               referer=embed), 25_000_000)
+    if not ctype or ctype in DOC_HTML_TYPES:
+        return raw.decode("utf-8", "replace")
+    raise DocError("Scribd didn't return a viewer for that document")
+
+
+def _scribd_spans(html):
+    """Text spans with nesting intact: nested <span>s sit inside a positioned one."""
+    spans, active, size, pos = [], [], 0, 0
+    for m in HTML_TOKEN.finditer(html or ""):
+        chunk = html[pos:m.start()]
+        if chunk:
+            for sp in active:
+                if sp.get("open"):
+                    sp["text"].append(chunk)
+        pos = m.end()
+        closing, tag, attrs = m.group(1), m.group(2).lower(), m.group(3) or ""
+        if tag == "div":
+            fs = re.search(r"font-size:\s*(\d+)px", attrs)
+            if fs and not closing:
+                size = int(fs.group(1))
+            continue
+        if tag != "span":
+            continue
+        if closing:
+            if active:
+                sp = active.pop()
+                if sp.get("open"):
+                    text = _scribd_text("".join(sp["text"]))
+                    if text and text != "\xa0":
+                        spans.append((sp["x"], sp["y"], sp["size"], re.sub(r"\s+", " ", text)))
+            continue
+        sm = re.search(r'left:\s*(\d+)px;top:\s*(\d+)px', attrs)
+        if sm and len(active) < 8:
+            active.append({"x": int(sm.group(1)), "y": int(sm.group(2)),
+                           "size": size, "text": [], "open": True})
+        else:
+            active.append({})
+    return spans
+
+
+def _scribd_page(html):
+    """(page number, text spans, image strips) for one page's HTML."""
+    num_m = re.search(r'id="page(\d+)"', html or "")
+    if not num_m:
+        return None
+    spans = _scribd_spans(html)
+    strips = []
+    for im in re.finditer(
+            r'<img[^>]*style="([^"]*)"[^>]*orig="(?:https?:)?//html\.scribd(?:assets)?\.com/'
+            r'([^"]+?/images/[^"]+?\.(?:jpe?g|png|webp))"', html or "", re.I):
+        style, path = im.group(1), im.group(2)
+
+        def px(prop):
+            m = re.search(prop + r":\s*(\d+)px", style)
+            return int(m.group(1)) if m else 0
+
+        left, top, w, h = px("left"), px("top"), px("width"), px("height")
+        # Small strips are rules/decoration; wide bands are scan slices.
+        if w > 1 and h > 1 and w * h >= 10_000:
+            url = "https://html.scribdassets.com/" + path
+            if (left, top, w, h, url) not in strips:
+                strips.append((left, top, w, h, url))
+    return int(num_m.group(1)), spans, strips
+
+
+def _scribd_jsonp_html(text: str) -> str:
+    """Page assets are JSONP with the page HTML as a JSON string."""
+    start = text.find('["')
+    if start < 0:
+        return text
+    payload = text[start + 1:]
+    end = payload.rfind('"')
+    if end < 0:
+        return text
+    try:
+        return json.loads(payload[:end + 1])
+    except ValueError:
+        return text.replace('\\"', '"')
+
+
+def scribd_pages(body: str):
+    """Map page number -> {'spans', 'strips', 'jsonp', 'ok'}."""
+    pages = {}
+
+    def entry(num):
+        return pages.setdefault(num, {"spans": [], "strips": [], "jsonp": None, "ok": False})
+
+    for part in re.split(r'<div class="outer_page', body or "")[1:]:
+        got = _scribd_page(part)
+        if not got:
+            continue
+        num, spans, strips = got
+        e = entry(num)
+        e["spans"] = spans or e["spans"]
+        e["strips"] = strips or e["strips"]
+        e["ok"] = True
+    for m in SCRIBD_CONTENT.finditer(body or ""):
+        entry(int(m.group(2)))["jsonp"] = "https://html.scribdassets.com/" + m.group(1) + ".jsonp"
+    return pages
+
+
+def _font(size: int):
+    for name in ("arial.ttf", "segoeui.ttf"):
+        try:
+            return ImageFont.truetype(name, size)
+        except Exception:
+            pass
+    try:
+        return ImageFont.load_default(size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def scribd_page_image(entry, tiles):
+    """Draw one page: image strips first (z-index 1), then the text layer."""
+    if not Image:
+        return None
+    im = Image.new("RGB", (902, 1167), "white")
+    scale = 0.2  # the viewer lays text out on a 5x grid and scales it down
+    for left, top, w, h, url in entry["strips"]:
+        raw = tiles.get(url)
+        if raw is None:
+            try:
+                raw, _, _ = _read(_get(url, timeout=30), 30_000_000)
+            except Exception:
+                raw = b""
+            tiles[url] = raw
+        if not raw:
+            continue
+        try:
+            tile = Image.open(io.BytesIO(raw))
+            tile.load()
+        except Exception:
+            continue
+        size = (max(1, int(w * scale)), max(1, int(h * scale)))
+        tile = tile.convert("RGB")
+        if tile.size != size:
+            tile = tile.resize(size, Image.LANCZOS)
+        im.paste(tile, (int(left * scale), int(top * scale)))
+    draw = ImageDraw.Draw(im)
+    fonts = {}
+    for x, y, size, text in entry["spans"]:
+        px = max(7, int(size * scale))
+        font = fonts.get(px)
+        if font is None:
+            font = fonts[px] = _font(px)
+        draw.text((int(x * scale), int(y * scale)), text, fill="black", font=font, anchor="la")
+    return im
+
+
+def _jpeg_from_image(im) -> bytes:
+    buf = io.BytesIO()
+    im.convert("RGB").save(buf, "JPEG", quality=80, optimize=True)
+    return buf.getvalue()
+
+
+def write_pdf(path: str, pages):
+    """Minimal PDF, one full-page JPEG per page. pages: [(raw, w, h, space)]."""
+    count = len(pages)
+    base = 3
+    kids = " ".join(f"{base + i * 3} 0 R" for i in range(count))
+    offsets = {}
+    with open(path, "wb") as out:
+        def put(num: int, body: bytes):
+            offsets[num] = out.tell()
+            out.write(f"{num} 0 obj\n".encode() + body + b"\nendobj\n")
+
+        out.write(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+        put(1, b"<</Type /Catalog /Pages 2 0 R>>")
+        put(2, f"<</Type /Pages /Count {count} /Kids[{kids}]>>".encode())
+        for i, (raw, w, h, space) in enumerate(pages):
+            page_n, content_n, image_n = base + i * 3, base + i * 3 + 1, base + i * 3 + 2
+            stream = f"q {w} 0 0 {h} 0 0 cm /Im0 Do Q".encode()
+            put(page_n, (f"<</Type /Page /Parent 2 0 R /MediaBox[0 0 {w} {h}] "
+                         f"/Resources<</XObject<</Im0 {image_n} 0 R>>>> "
+                         f"/Contents {content_n} 0 R>>").encode())
+            put(content_n, f"<</Length {len(stream)}>>\nstream\n".encode() + stream + b"\nendstream")
+            put(image_n, (f"<</Type /XObject /Subtype /Image /Width {w} /Height {h} "
+                          f"/ColorSpace {space} /BitsPerComponent 8 /Filter /DCTDecode "
+                          f"/Length {len(raw)}>>\nstream\n").encode() + raw + b"\nendstream")
+        xref = out.tell()
+        out.write(f"xref\n0 {base + count * 3}\n".encode())
+        out.write(b"0000000000 65535 f \n")
+        for n in range(1, base + count * 3):
+            out.write(f"{offsets[n]:010d} 00000 n \n".encode())
+        out.write(f"trailer\n<</Size {base + count * 3} /Root 1 0 R>>\n"
+                  f"startxref\n{xref}\n%%EOF\n".encode())
+
+
+def scribd_pdf(url: str, cookies: str, out_dir: str):
+    if not Image:
+        raise DocError("Saving Scribd previews needs Pillow. Install it or use the packaged app")
+    body = scribd_embed(url, cookies)
+    pages = scribd_pages(body)
+    if not pages:
+        raise DocError(SCRIBD_MISSING)
+    title_m = SCRIBD_TITLE.search(body)
+    title = ""
+    if title_m:
+        try:
+            title = _scribd_text(json.loads('"' + title_m.group(1) + '"'))
+        except ValueError:
+            title = ""
+    if not title:
+        t = re.search(r"<title>(.*?)</title>", body, re.S)
+        title = _scribd_text(re.sub(r"\s*\|\s*Scribd.*$", "", t.group(1))) if t else ""
+    lazy = [(num, e["jsonp"]) for num, e in pages.items() if not e["ok"] and e["jsonp"]]
+
+    def one(item):
+        try:
+            raw, _, _ = _read(_get(item[1]), 6_000_000)
+            return item[0], _scribd_page(_scribd_jsonp_html(raw.decode("utf-8", "replace")))
+        except Exception:
+            return item[0], None
+
+    if lazy:
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for num, got in pool.map(one, lazy):
+                if got:
+                    pages[num]["spans"], pages[num]["strips"] = got[1], got[2]
+                    pages[num]["ok"] = True
+    frames, tiles = [], {}
+    for num in sorted(pages):
+        entry = pages[num]
+        if not entry["ok"]:
+            continue
+        im = scribd_page_image(entry, tiles)
+        if im is not None:
+            frames.append((_jpeg_from_image(im), im.size[0], im.size[1], "/DeviceRGB"))
+    if not frames:
+        raise DocError("Scribd didn't expose this document's pages")
+    path = _unique_path(os.path.join(out_dir, safe_name(title or "Scribd document") + ".pdf"))
+    write_pdf(path, frames)
+    return os.path.basename(path)
+
+
+def scribd_probe(url: str, cookies: str):
+    body = scribd_embed(url, cookies)
+    if not scribd_pages(body):
+        raise DocError(SCRIBD_MISSING)
 
 
 # --- Instagram profile pictures --------------------------------------------
@@ -1593,6 +2144,10 @@ def download_response(url, browser, mode, extras, cookies, done=None):
             ext = {"image/png": "png", "image/webp": "webp"}.get(ctype, "jpg")
             with open(os.path.join(tmp, f"{user}.{ext}"), "wb") as fh:
                 fh.write(raw)
+        elif mode == "files" or ((is_doc_url(url) or is_scribd(url)) and mode != "everything"):
+            doc_error = collect_documents(url, cookies, tmp)
+            if doc_error:
+                failure = DocError(doc_error)
         else:
             def extract(b, c):
                 with cookie_file(c) as cookiefile:
@@ -1681,6 +2236,10 @@ def download_response(url, browser, mode, extras, cookies, done=None):
                             subs=extras["subs"], text=extras["text"])
             except Exception as e:
                 failure = e
+            if mode == "everything":
+                doc_error = collect_documents(url, cookies, tmp)
+                if doc_error and failure is None and not os.listdir(tmp):
+                    failure = DocError(doc_error)
 
         files = sorted(
             f for f in os.listdir(tmp)
@@ -1776,6 +2335,13 @@ def ext_check():
             return jsonify(error=str(e)), 400
         return jsonify(ok=True)
 
+    if mode == "files" or (mode != "everything" and (is_doc_url(url) or is_scribd(url))):
+        try:
+            check_documents(url, cookies)
+        except DocError as e:
+            return jsonify(error=str(e)), 400
+        return jsonify(ok=True)
+
     # YouTube often rejects a forwarded browser session; the same link works
     # anonymously, so a failure with cookies is retried without them.
     def probe(b, c):
@@ -1793,6 +2359,13 @@ def ext_check():
     try:
         meta = probe(browser, cookies)
     except Exception as e:
+        if mode == "everything":
+            try:
+                check_documents(url, cookies)
+            except DocError:
+                pass
+            else:
+                return jsonify(ok=True)
         if is_youtube(url) and (cookies or browser):
             try:
                 meta = probe("", "")

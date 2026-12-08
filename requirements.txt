@@ -5,3 +5,5 @@ flask>=3.1,<4
 yt-dlp
 # Edge auto-connect talks to a locally launched Edge over the DevTools protocol.
 websocket-client>=1.7
+# Assembles Scribd previews (page images) into a PDF.
+pillow>=10
