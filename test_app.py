@@ -38,7 +38,7 @@ class FakeYDL:
 
     def download(self, urls):
         for ext in type(self).files:
-            path = self.opts["outtmpl"] % {"id": "abc123", "ext": ext}
+            path = self.opts["outtmpl"] % {"id": "abc123", "title": "x", "ext": ext}
             with open(path, "wb") as fh:
                 fh.write(b"payload-" + ext.encode())
 
@@ -46,6 +46,11 @@ class FakeYDL:
 class FailYDL(FakeYDL):
     def download(self, urls):
         raise RuntimeError("boom")
+
+
+class InfoFailYDL(FakeYDL):
+    def extract_info(self, url, download=False):
+        raise RuntimeError("ERROR: [instagram:user] nasa: Unable to extract data")
 
 
 class FakeHeaders:
@@ -279,6 +284,54 @@ class AppTests(unittest.TestCase):
         app.EXT_JOBS["old"] = {"at": 0}
         app._ext_prune()
         self.assertNotIn("old", app.EXT_JOBS)
+
+    def test_extension_preflight_check(self):
+        plain = self.client.post("/ext/check", data="{}", content_type="text/plain")
+        self.assertEqual(plain.status_code, 415)
+
+        r = self.client.post("/ext/check", json={"url": "https://example.com/x"})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.get_json()["error"], "Link not supported")
+
+        with mock.patch.object(app, "YoutubeDL", InfoFailYDL):
+            r = self.client.post("/ext/check", json={"url": "https://www.instagram.com/nasa/"})
+            self.assertEqual(r.status_code, 400)
+            self.assertEqual(
+                r.get_json()["error"],
+                "Instagram needs a login. Import cookies.txt or reuse a browser login",
+            )
+
+        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            r = self.client.post("/ext/check", json={"url": "https://x.com/a"})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.get_json(), {"ok": True})
+        opts = LAST["ydl"].opts
+        self.assertTrue(opts.get("skip_download"))
+        self.assertEqual(opts.get("extract_flat"), "in_playlist")
+
+    def test_music_best_downloads_audio(self):
+        FakeYDL.files = ["mp4"]
+        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            r = self.client.post(
+                "/download", json={"url": "https://music.youtube.com/watch?v=abc", "quality": "best"}
+            )
+            r.get_data()
+            r.close()
+        opts = LAST["ydl"].opts
+        self.assertEqual(opts["format"], "bestaudio[ext=m4a]/bestaudio/best")
+        self.assertTrue(opts["outtmpl"].endswith("%(title)s.%(ext)s"))
+        self.assertNotIn("merge_output_format", opts)
+        self.assertNotIn("postprocessors", opts)
+
+        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            r = self.client.post(
+                "/download", json={"url": "https://www.youtube.com/watch?v=abc", "quality": "best"}
+            )
+            r.get_data()
+            r.close()
+        opts = LAST["ydl"].opts
+        self.assertEqual(opts["format"], app.QUALITY_FORMATS["best"])
+        self.assertEqual(opts["merge_output_format"], "mp4")
 
     def test_page_lifecycle(self):
         html = self.client.get("/").get_data(as_text=True)

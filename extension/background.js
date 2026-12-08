@@ -28,8 +28,8 @@ async function cookieHeader(url) {
   }
 }
 
-async function ticket(url, quality) {
-  const res = await fetch(`${BASE}/ext/ticket`, {
+async function post(path, url, quality) {
+  const res = await fetch(`${BASE}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -40,7 +40,7 @@ async function ticket(url, quality) {
     }),
   });
   const data = await res.json().catch(() => ({}));
-  return res.ok ? { url: data.url } : { error: data.error || `App error ${res.status}` };
+  return res.ok ? data : { error: data.error || `App error ${res.status}` };
 }
 
 async function grab(url, fallback, quality) {
@@ -50,10 +50,18 @@ async function grab(url, fallback, quality) {
   }
   flash("…");
   try {
-    let out = await ticket(url, quality);
+    let target = url;
+    // Ask the app to fetch the page metadata first: once Chrome starts a
+    // download it can't be cancelled by us, so a server error after that point
+    // would end up saved as a stray JSON file in Downloads.
+    let out = await post("/ext/check", target, quality);
+    if (out.error === "App error 404") out = {}; // older app, no preflight
     if (out.error === "Link not supported" && fallback && fallback !== url) {
-      out = await ticket(fallback, quality);
+      target = fallback;
+      out = await post("/ext/check", target, quality);
     }
+    if (out.error) throw new Error(out.error);
+    out = await post("/ext/ticket", target, quality);
     if (out.error) throw new Error(out.error);
     await chrome.downloads.download({ url: out.url, saveAs: false, conflictAction: "uniquify" });
     flash("✓", "Download started");

@@ -1004,6 +1004,8 @@ def friendly(exc: Exception) -> str:
         return "Chrome/Edge cookies are locked by Windows. Use Firefox, or import cookies.txt"
     if "cookie" in msg and ("load" in msg or "read" in msg or "decode" in msg):
         return "Couldn't read those cookies. Re-export cookies.txt"
+    if "instagram" in msg:
+        return "Instagram needs a login. Import cookies.txt or reuse a browser login"
     if any(k in msg for k in ("log in", "login", "sign in", "private", "not a bot", "captcha")):
         return "Needs a login. Import cookies.txt or reuse a browser login"
     return "Couldn't get that video"
@@ -1440,18 +1442,21 @@ def info():
 def download_response(url, browser, quality, extras, cookies, done=None):
     tmp = tempfile.mkdtemp(prefix="aim_with_purpose_")
     handed_off = False
+    # "Best" on a YouTube Music link means the song, not a 200+ MB video file.
+    music = (urlparse(url).hostname or "").lower() == "music.youtube.com"
+    music_audio = music and quality == "best"
     try:
         with cookie_file(cookies) as cookiefile:
             opts = {
                 **base_opts(browser, cookiefile),
-                "outtmpl": os.path.join(tmp, "%(id)s.%(ext)s"),
-                "format": QUALITY_FORMATS[quality],
+                "outtmpl": os.path.join(tmp, "%(title)s.%(ext)s" if music_audio else "%(id)s.%(ext)s"),
+                "format": "bestaudio[ext=m4a]/bestaudio/best" if music_audio else QUALITY_FORMATS[quality],
             }
             if quality in AUDIO_CODECS:
                 opts["postprocessors"] = [
                     {"key": "FFmpegExtractAudio", "preferredcodec": AUDIO_CODECS[quality], "preferredquality": "192"}
                 ]
-            else:
+            elif not music_audio:
                 opts["merge_output_format"] = "mp4"
 
             if extras["cover"]:
@@ -1536,6 +1541,36 @@ def _ext_prune():
         for token, job in list(EXT_JOBS.items()):
             if now - job["at"] > EXT_TTL:
                 del EXT_JOBS[token]
+
+
+@app.post("/ext/check")
+def ext_check():
+    """Catch download failures before the browser starts one.
+
+    The extension asks this first: Chrome's download can't be recalled once it
+    starts, so a late failure would land in Downloads as a stray JSON file.
+    """
+    if not request.is_json:
+        return jsonify(error="JSON required"), 415
+    url, browser, quality, extras, cookies, error = read_request()
+    if error:
+        return jsonify(error=error), 400
+
+    with cookie_file(cookies) as cookiefile:
+        opts = {
+            **base_opts(browser, cookiefile),
+            "skip_download": True,
+            "extract_flat": "in_playlist",  # page-level check, no per-entry fetch
+            "socket_timeout": 20,
+        }
+        try:
+            with YoutubeDL(opts) as ydl:
+                meta = ydl.extract_info(url, download=False)
+        except Exception as e:
+            return jsonify(error=friendly(e)), 400
+    if not meta:
+        return jsonify(error="Nothing found"), 404
+    return jsonify(ok=True)
 
 
 @app.post("/ext/ticket")
