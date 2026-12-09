@@ -34,7 +34,7 @@ Get the latest **Aim-with-Purpose.exe** from the [Releases page](https://github.
 - **Light and dark themes** — the sun/moon button swaps themes and remembers your choice. Black controls are glossy and white surfaces stay flat in both modes; the switch repaints every component at once.
 - **Privacy-friendly** — binds to `127.0.0.1` only, deletes its temporary files after each download, and only fetches thumbnails from public hosts.
 - **Stops with the tab** — close the last tab and the server shuts down within a few seconds, closing any Edge window it opened.
-- **One-click extension** — a toolbar popup for Edge/Chrome with an app-status check, a Video/Audio/Images/Files/Everything picker, and a download button sends the page you're viewing (plus its cookies) to the local app. A **Run Aim with Purpose** button starts the app when it isn't running (after a one-time launcher install).
+- **One-click extension** — a toolbar popup, plus five always-visible buttons (Video, Audio, Images, Files, Everything) in the bottom-right corner of every page while the extension is enabled; both send the page you're viewing (plus its cookies) to the local app. A **Run Aim with Purpose** button starts the app when it isn't running (after a one-time launcher install).
 - **Single instance, always** — a Windows named mutex plus a `/health` probe make it impossible to run two servers; a second launch just opens the existing tab.
 - **Windows .exe** — a self-contained build for Windows 10/11: double-click and the UI opens. Nothing to install but ffmpeg.
 - **One-file app** — the entire front end (HTML/CSS/JS) is embedded in `app.py`.
@@ -107,15 +107,17 @@ The controls share one system: the **Video / Audio / Images / Files / Everything
 
 The `extension/` folder is a Manifest V3 extension for Edge and Chrome. Click the toolbar icon to open a small window with the current page, an app status indicator, a **Save** picker (**Video · best** by default: Video, Audio, Images & covers, Files · documents, or Everything), and a **Download this page** button. The right-click item and `Alt+Shift+D` still send the page straight to the app as Video.
 
+While the extension is enabled, every `http(s)` page also gets a compact floating bar in the bottom-right corner with a separate button for each type — **Video, Audio, Images, Files, Everything**. One click sends the page to the app with that mode, exactly like the popup, and the bar reports progress and errors. It stays hidden on the app's own tab and on pages the browser doesn't allow extensions on.
+
 The extension is a remote control, not a standalone downloader: it reads the current tab's URL and that site's cookies, hands them to the local app at `127.0.0.1:5000`, and the app runs yt-dlp. Aim with Purpose must be running the whole time and its tab must stay open. If the app stops mid-request, the browser shows a failed download (often "Couldn't download - Network issue") named after the one-time ticket code instead of the video title.
 
 1. Start Aim with Purpose and keep its tab open — it is the local server.
 2. Open `edge://extensions` (or `chrome://extensions`), enable **Developer mode**, choose **Load unpacked**, and select the `extension` folder.
-3. Open a post on a supported site, click the toolbar icon, pick what to save, and press **Download this page** (or use the right-click menu / `Alt+Shift+D`).
+3. Open a post on a supported site, click the toolbar icon, pick what to save, and press **Download this page** — or use the floating **Video / Audio / Images / Files / Everything** buttons in the page's bottom-right corner (the right-click menu / `Alt+Shift+D` still send the page as Video).
 
 The popup shows a green **App is running** or a red **App is not running** indicator, so you know before clicking. Downloads go to the browser's normal download folder and keep the video's title as the filename. The badge shows `…` while the request is sent, `✓` when the browser download starts, and `!` with the reason in the tooltip on errors.
 
-The extension only contacts `127.0.0.1:5000`. It asks for cookie access to the sites listed in `extension/manifest.json`, reads cookies only for the page you press it on, and sends them only to the local app for that download. Closing the app tab still stops the server, so pin the tab if you use the extension often. It requires an app build with the `/ext/ticket` endpoint (this version).
+The extension only contacts `127.0.0.1:5000`. Because the floating bar sits on every page, Edge/Chrome will warn that it can read and change data on all websites — it only reads the current page's address and the cookies for that site. Cookies are read only for the sites listed in `extension/manifest.json` and sent only to the local app for that download; on other sites (journals, direct file links) the buttons send the page address without cookies. Closing the app tab still stops the server, so pin the tab if you use the extension often. It requires an app build with the `/ext/ticket` endpoint (this version).
 
 #### Run the app from the popup
 

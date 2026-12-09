@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Aim with Purpose",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "One-click download for the page you're viewing: sends it to your local Aim with Purpose app.",
   "permissions": ["activeTab", "cookies", "downloads", "contextMenus", "nativeMessaging"],
   "host_permissions": [
@@ -47,6 +47,14 @@
   "background": {
     "service_worker": "background.js"
   },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "exclude_matches": ["http://127.0.0.1:5000/*", "http://localhost:5000/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
   "action": {
     "default_title": "Download with Aim with Purpose",
     "default_popup": "popup.html",
