@@ -805,6 +805,48 @@ class AppTests(unittest.TestCase):
             self.assertEqual(r.get_data()[:4], b"%PDF")
             self.assertIn("Annual Report.pdf", r.headers["Content-Disposition"])
 
+    def test_direct_media_urls(self):
+        jpg = "https://cdn.example.org/photo.jpg"
+        mp4 = "https://cdn.example.org/clip.mp4"
+        mp3 = "https://cdn.example.org/song.mp3"
+        self.assertTrue(app.is_media_url(jpg))
+        self.assertTrue(app.is_media_url(mp4 + "?x=1"))
+        self.assertTrue(app.is_media_url(mp3))
+        self.assertFalse(app.is_media_url("https://example.org/page"))
+
+        mapping = {
+            jpg: DocResponse(jpg, "image/jpeg", jpeg_bytes(),
+                             cd='attachment; filename="holiday photo.jpg"'),
+            mp4: DocResponse(mp4, "video/mp4", b"\x00\x00\x00\x18ftypmp42"),
+            mp3: DocResponse(mp3, "audio/mpeg", b"ID3song"),
+        }
+        with doc_mocks(mapping):
+            r = self.client.post("/ext/check", json={"url": jpg, "mode": "image"})
+            self.assertEqual(r.status_code, 200)
+
+            r = self.client.post("/download", json={"url": jpg, "mode": "image"})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.get_data()[:2], b"\xff\xd8")
+            self.assertIn("holiday photo.jpg", r.headers["Content-Disposition"])
+
+            r = self.client.post("/download", json={"url": mp4, "mode": "video"})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.get_data(), b"\x00\x00\x00\x18ftypmp42")
+
+            r = self.client.post("/download", json={"url": mp3, "mode": "audio"})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.get_data(), b"ID3song")
+
+    def test_direct_media_url_that_is_a_page(self):
+        url = "https://cdn.example.org/fake.jpg"
+        mapping = {url: DocResponse(url, "text/html", b"<html>nope</html>")}
+        with doc_mocks(mapping):
+            r = self.client.post("/ext/check", json={"url": url, "mode": "image"})
+            self.assertEqual(r.status_code, 400)
+            self.assertEqual(r.get_json()["error"], "That link isn't a media file")
+            r = self.client.post("/download", json={"url": url, "mode": "image"})
+            self.assertEqual(r.status_code, 400)
+
     def test_page_scan_downloads_linked_documents(self):
         page = ("<html><body><a href='/files/one.pdf'>one</a>"
                 "<a href='https://files.example.org/two.docx'>two</a>"

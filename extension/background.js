@@ -75,8 +75,28 @@ async function grab(url, fallback, mode) {
   }
 }
 
+async function appRunning() {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 1500);
+  try {
+    const res = await fetch(`${BASE}/health`, { cache: "no-store", signal: ctrl.signal });
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => ({}));
+    return data.app === "aim-with-purpose";
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msg || msg.type !== "grab") return;
+  if (!msg) return;
+  if (msg.type === "status") {
+    appRunning().then((running) => sendResponse({ running }));
+    return true;
+  }
+  if (msg.type !== "grab") return;
   grab(msg.url, msg.fallback, msg.mode).then(sendResponse);
   return true;
 });

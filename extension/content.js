@@ -2,63 +2,52 @@
   if (window !== window.top || window.__awpInPage) return;
   window.__awpInPage = true;
 
-  const MODES = [
-    ["video", "Video"],
-    ["audio", "Audio"],
-    ["image", "Images"],
-    ["files", "Files"],
-    ["everything", "Everything"],
-  ];
+  const DOC_RE = /\.(pdf|docx?|xlsx?|pptx?|csv|epub|rtf|odt|ods|odp|txt)(?:[?#]|$)/i;
+  const CLIP_RE = /\.(mp4|webm|mov|mkv|m4v)(?:[?#]|$)/i;
+  const SOUND_RE = /\.(mp3|m4a|wav|ogg|oga|flac|opus|aac)(?:[?#]|$)/i;
+  const PLAYER_MIN_W = 240, PLAYER_MIN_H = 135, AUDIO_MIN_W = 200, MAX_PLAYERS = 8;
+
+  const ARROW =
+    '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">' +
+    '<path d="M12 4v9m0 0 3.5-3.5M12 13 8.5 9.5M5 16.5V18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-1.5" ' +
+    'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+    "</svg>";
 
   const host = document.createElement("div");
   host.id = "awp-inpage-host";
   for (const [prop, value] of Object.entries({
-    position: "fixed", right: "18px", bottom: "18px", width: "0", height: "0",
+    position: "fixed", top: "0", left: "0", width: "0", height: "0",
     "z-index": "2147483646", "pointer-events": "none",
-  })) {
-    host.style.setProperty(prop, value, "important");
-  }
+  })) host.style.setProperty(prop, value, "important");
 
   const root = host.attachShadow({ mode: "open" });
-  root.innerHTML =
-    '<div class="wrap">' +
-    '<div class="bar" role="group" aria-label="Download with Aim with Purpose">' +
-    MODES.map(([mode, label]) =>
-      '<button type="button" class="opt" data-mode="' + mode + '" ' +
-      'title="Download ' + label.toLowerCase() + ' from this page">' +
-      '<span class="dot"></span>' + label + "</button>").join("") +
-    "</div>" +
-    '<div class="msg" role="status" aria-live="polite"></div>' +
-    "</div>";
+  root.innerHTML = '<div class="chip" role="status" aria-live="polite"></div>';
 
   const css = `
     :host { all: initial; }
-    *, *::before, *::after { box-sizing: border-box; }
-    .wrap { position: absolute; right: 0; bottom: 0; display: flex; flex-direction: column;
-            align-items: flex-end; gap: 8px; pointer-events: auto;
-            font: 12px/1.3 system-ui, "Segoe UI", sans-serif; }
-    .bar { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px;
-           max-width: calc(100vw - 36px); padding: 5px; border-radius: 14px;
-           background: rgba(23,23,28,.97); border: 1px solid rgba(255,255,255,.12);
-           box-shadow: 0 12px 34px rgba(0,0,0,.4); }
-    .opt { display: inline-flex; align-items: center; gap: 6px; padding: 7px 9px;
-           border: 0; border-radius: 9px; background: rgba(255,255,255,.07); color: #f3f3f7;
-           font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; }
-    .opt:hover:not(:disabled) { background: rgba(255,255,255,.14); }
-    .opt:focus-visible { outline: 2px solid #8b7bff; outline-offset: 1px; }
-    .opt:disabled { opacity: .55; cursor: default; }
-    .dot { width: 7px; height: 7px; border-radius: 50%; background: #8b7bff; flex: none; }
-    .opt[data-mode="audio"] .dot { background: #4cc2ff; }
-    .opt[data-mode="image"] .dot { background: #ffb74c; }
-    .opt[data-mode="files"] .dot { background: #63d68a; }
-    .opt[data-mode="everything"] .dot { background: #ff7a9a; }
-    .msg { max-width: 260px; padding: 6px 9px; border-radius: 10px;
-           background: rgba(23,23,28,.97); border: 1px solid rgba(255,255,255,.12);
-           box-shadow: 0 8px 22px rgba(0,0,0,.35);
-           font-size: 11.5px; line-height: 1.4; color: #b9b9c6; overflow-wrap: anywhere; }
-    .msg:empty { display: none; }
-    .msg[data-kind="good"] { color: #7ddba3; }
-    .msg[data-kind="bad"] { color: #ff9d9d; }
+    .badge {
+      position: fixed; display: none; align-items: center; justify-content: center;
+      width: 30px; height: 30px; border-radius: 50%; border: 2px solid #8b7bff;
+      background: rgba(18,18,24,.94); color: #fff; cursor: pointer;
+      pointer-events: auto; padding: 0; margin: 0; box-shadow: 0 4px 14px rgba(0,0,0,.45);
+      transition: transform .12s ease, opacity .12s ease;
+    }
+    .badge:hover { transform: scale(1.08); }
+    .badge[data-kind="image"] { border-color: #ffb74c; }
+    .badge[data-kind="audio"] { border-color: #4cc2ff; }
+    .badge[data-kind="files"] { border-color: #63d68a; }
+    .badge.busy { opacity: .5; cursor: progress; }
+    .badge.on { display: flex; }
+    .chip {
+      position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
+      max-width: min(90vw, 420px); padding: 9px 14px; border-radius: 10px;
+      background: rgba(18,18,24,.96); border: 1px solid rgba(255,255,255,.14);
+      color: #e9e9f0; font: 500 13px/1.35 system-ui, "Segoe UI", sans-serif;
+      display: none; pointer-events: none; text-align: center;
+    }
+    .chip.show { display: block; }
+    .chip[data-kind="good"] { border-color: rgba(125,219,163,.55); color: #b9f3cf; }
+    .chip[data-kind="bad"] { border-color: rgba(255,157,157,.55); color: #ffc4c4; }
   `;
   try {
     const sheet = new CSSStyleSheet();
@@ -70,39 +59,319 @@
     root.appendChild(style);
   }
 
-  const msg = root.querySelector(".msg");
-  const opts = [...root.querySelectorAll(".opt")];
+  const chip = root.querySelector(".chip");
 
-  const say = (kind, text) => {
-    msg.dataset.kind = kind || "";
-    msg.textContent = text || "";
-  };
-
-  let running = false;
-  async function start(mode) {
-    if (running) return;
-    running = true;
-    opts.forEach((b) => { b.disabled = true; });
-    say("", "Sending this page to Aim with Purpose…");
-    try {
-      const res = await chrome.runtime.sendMessage({ type: "grab", url: location.href, mode });
-      if (res && res.ok) {
-        say("good", "Download started — check your downloads.");
-        setTimeout(() => { if (!running) say("", ""); }, 4000);
-      } else {
-        say("bad", (res && res.error) || "Could not start the download.");
-      }
-    } catch {
-      say("bad", "Could not reach the extension. Reload the page and try again.");
-    }
-    running = false;
-    opts.forEach((b) => { b.disabled = false; });
+  function say(kind, text, hideAfter) {
+    clearTimeout(say.timer);
+    chip.dataset.kind = kind || "";
+    chip.textContent = text || "";
+    chip.classList.toggle("show", !!text);
+    if (text && hideAfter) say.timer = setTimeout(() => say("", ""), hideAfter);
   }
 
-  opts.forEach((b) => b.addEventListener("click", (e) => {
-    e.stopPropagation();
-    start(b.dataset.mode);
-  }));
+  const httpUrl = (raw) => {
+    try {
+      const u = new URL(raw, location.href);
+      return /^https?:$/.test(u.protocol) ? u.href : "";
+    } catch {
+      return "";
+    }
+  };
 
-  document.documentElement.appendChild(host);
+  const pathname = (href) => {
+    try {
+      return new URL(href).pathname;
+    } catch {
+      return "";
+    }
+  };
+
+  function iframeSupported(src) {
+    try {
+      const u = new URL(src);
+      const h = u.hostname.replace(/^www\./, "").toLowerCase();
+      const p = u.pathname.toLowerCase();
+      if (h.endsWith("youtube.com") && p.startsWith("/embed/")) return true;
+      if (h === "youtu.be") return true;
+      if (h === "player.vimeo.com" && p.startsWith("/video/")) return true;
+      if (h === "player.twitch.tv") return true;
+      if (h.endsWith("dailymotion.com") && p.includes("/embed/")) return true;
+      if (h === "streamable.com" && p.startsWith("/e/")) return true;
+      if (h.endsWith("tiktok.com") && p.startsWith("/embed/")) return true;
+      if (h.endsWith("instagram.com") && p.endsWith("/embed")) return true;
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  function playerTarget(el) {
+    if (el.localName === "iframe") {
+      return { url: httpUrl(el.getAttribute("src") || ""), mode: "video", label: "video" };
+    }
+    const mode = el.localName === "audio" ? "audio" : "video";
+    const candidates = [el.currentSrc, el.getAttribute("src") || ""];
+    const source = el.querySelector("source[src]");
+    if (source) candidates.push(source.getAttribute("src"));
+    for (const raw of candidates) {
+      const u = httpUrl(raw || "");
+      if (u) return { url: u, mode, label: mode };
+    }
+    return { url: location.href, mode, label: mode };
+  }
+
+  function hoverItem(path) {
+    for (const node of path) {
+      if (!(node instanceof Element)) continue;
+      const tag = node.localName;
+      if (tag === "img") {
+        const u = httpUrl(node.currentSrc || node.getAttribute("src") || "");
+        if (u) return { el: node, kind: "image", mode: "image", url: u, label: "image" };
+        continue;
+      }
+      if (tag === "video" || tag === "audio") {
+        if (players.has(node)) return null;
+        const t = playerTarget(node);
+        if (!t.url) return null;
+        return { el: node, kind: t.mode, mode: t.mode, url: t.url, label: t.label };
+      }
+      if (tag === "iframe") {
+        if (players.has(node)) return null;
+        const src = httpUrl(node.getAttribute("src") || "");
+        if (!src || !iframeSupported(src)) return null;
+        return { el: node, kind: "video", mode: "video", url: src, label: "video" };
+      }
+      if (tag === "a") {
+        const u = httpUrl(node.getAttribute("href") || "");
+        if (!u) continue;
+        const p = pathname(u);
+        if (DOC_RE.test(p)) return { el: node, kind: "files", mode: "files", url: u, label: "document" };
+        if (CLIP_RE.test(p)) return { el: node, kind: "video", mode: "video", url: u, label: "video" };
+        if (SOUND_RE.test(p)) return { el: node, kind: "audio", mode: "audio", url: u, label: "audio" };
+        continue;
+      }
+    }
+    return null;
+  }
+
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+  function makeBadge() {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "badge";
+    b.innerHTML = ARROW;
+    return b;
+  }
+
+  function place(el, badge, corner) {
+    const r = el.getBoundingClientRect();
+    if (!el.isConnected || r.width < 2 || r.height < 2 ||
+        r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) {
+      badge.classList.remove("on");
+      return;
+    }
+    let x, y;
+    if (corner === "tr") {
+      // Just outside the top-right corner when the viewport has room, so the
+      // badge never sits on top of the picture itself.
+      x = r.right + 4;
+      if (x + 34 > innerWidth) x = r.right - 38;
+      y = r.top + 4;
+    } else {
+      x = r.left + 6;
+      y = r.top + 6;
+    }
+    badge.style.left = clamp(x, 6, innerWidth - 36) + "px";
+    badge.style.top = clamp(y, 6, innerHeight - 36) + "px";
+    badge.classList.add("on");
+  }
+
+  let busy = false;
+  let attached = false;
+  async function run(url, mode, label, badge) {
+    if (busy) return;
+    busy = true;
+    badge.classList.add("busy");
+    say("", "Sending this " + label + " to Aim with Purpose…");
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "grab", url, mode });
+      if (res && res.ok) say("good", "Download started — check your downloads.", 4000);
+      else say("bad", (res && res.error) || "Could not start the download.", 8000);
+    } catch {
+      say("bad", "Could not reach the extension. Reload the page and try again.", 8000);
+    }
+    badge.classList.remove("busy");
+    busy = false;
+  }
+
+  const players = new Map();
+
+  function scanPlayers() {
+    const found = [];
+    for (const el of document.querySelectorAll("video, audio, iframe")) {
+      if (!el.isConnected) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) continue;
+      if (el.localName === "iframe") {
+        if (!iframeSupported(el.getAttribute("src") || "")) continue;
+        if (r.width < PLAYER_MIN_W || r.height < PLAYER_MIN_H) continue;
+      } else if (el.localName === "audio") {
+        if (r.width < AUDIO_MIN_W) continue;
+      } else if (r.width < PLAYER_MIN_W || r.height < PLAYER_MIN_H) {
+        continue;
+      }
+      found.push(el);
+    }
+    found.sort((a, b) => {
+      const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+      return rb.width * rb.height - ra.width * ra.height;
+    });
+    const keep = new Set(found.slice(0, MAX_PLAYERS));
+    for (const [el, badge] of players) {
+      if (!keep.has(el) || !el.isConnected) {
+        badge.remove();
+        players.delete(el);
+      }
+    }
+    for (const el of keep) {
+      let badge = players.get(el);
+      if (!badge) {
+        badge = makeBadge();
+        badge.classList.add("player");
+        badge.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const now = playerTarget(el);
+          if (now.url) run(now.url, now.mode, now.label, badge);
+        });
+        badge.addEventListener("mouseenter", () => clearTimeout(hideTimer));
+        root.appendChild(badge);
+        players.set(el, badge);
+      }
+      const t = playerTarget(el);
+      badge.dataset.kind = t.mode;
+      badge.title = "Download this " + t.label + " with Aim with Purpose";
+      place(el, badge, "tl");
+    }
+    return found.length;
+  }
+
+  const hoverBadge = makeBadge();
+  hoverBadge.classList.add("hover");
+  root.appendChild(hoverBadge);
+
+  let current = null;
+  let hideTimer = 0;
+
+  function showHover(item) {
+    current = item;
+    hoverBadge.dataset.kind = item.kind;
+    hoverBadge.title = "Download this " + item.label + " with Aim with Purpose";
+    place(item.el, hoverBadge, "tr");
+  }
+
+  function scheduleHide(ms) {
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      current = null;
+      hoverBadge.classList.remove("on");
+    }, ms == null ? 220 : ms);
+  }
+
+  hoverBadge.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (current) run(current.url, current.mode, current.label, hoverBadge);
+  });
+  hoverBadge.addEventListener("mouseenter", () => clearTimeout(hideTimer));
+  hoverBadge.addEventListener("mouseleave", () => scheduleHide(150));
+
+  document.addEventListener("mouseover", (e) => {
+    if (!attached) return;
+    const path = e.composedPath ? e.composedPath() : [e.target];
+    if (path.includes(host)) return;
+    const item = hoverItem(path);
+    if (item) {
+      clearTimeout(hideTimer);
+      showHover(item);
+    } else if (current) {
+      scheduleHide();
+    }
+  }, true);
+
+  document.addEventListener("mouseout", (e) => {
+    if (!attached) return;
+    const to = e.relatedTarget;
+    if (to === host || (to && host.contains(to))) {
+      clearTimeout(hideTimer);
+      return;
+    }
+    if (current) scheduleHide();
+  }, true);
+
+  let frame = 0;
+  function reposition() {
+    if (!attached || frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      if (current) place(current.el, hoverBadge, "tr");
+      for (const [el, badge] of players) place(el, badge, "tl");
+    });
+  }
+  addEventListener("scroll", reposition, true);
+  addEventListener("resize", reposition);
+
+  let scanTimer = 0;
+  const mutation = new MutationObserver(() => {
+    clearTimeout(scanTimer);
+    scanTimer = setTimeout(scanPlayers, 400);
+  });
+
+  function attach() {
+    if (attached) return;
+    attached = true;
+    document.documentElement.appendChild(host);
+    scanPlayers();
+    if (document.body) {
+      mutation.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  function detach() {
+    if (!attached) return;
+    attached = false;
+    mutation.disconnect();
+    clearTimeout(scanTimer);
+    current = null;
+    hoverBadge.classList.remove("on");
+    for (const [, badge] of players) badge.remove();
+    players.clear();
+    say("", "");
+    host.remove();
+  }
+
+  async function appRunning() {
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "status" });
+      return !!(res && res.running);
+    } catch {
+      return null; // extension was turned off
+    }
+  }
+
+  async function poll() {
+    const running = await appRunning();
+    if (running === null) {
+      clearInterval(pollTimer);
+      detach();
+    } else if (running) {
+      attach();
+    } else {
+      detach();
+    }
+  }
+
+  const pollTimer = setInterval(poll, 8000);
+  poll();
 })();

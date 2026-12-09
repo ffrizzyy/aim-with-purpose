@@ -982,7 +982,8 @@ def read_request():
     parsed = urlparse(url)
     doc_page = (mode in ("files", "everything") and parsed.scheme in ("http", "https")
                 and bool(parsed.hostname))
-    if not site_for(url) and not is_doc_url(url) and not doc_page:
+    media_link = parsed.scheme in ("http", "https") and bool(parsed.hostname) and is_media_url(url)
+    if not site_for(url) and not is_doc_url(url) and not doc_page and not media_link:
         err = "Link not supported"
     elif browser not in ("", "chrome", "firefox", "edge", "safari"):
         err = "Unsupported browser"
@@ -1123,6 +1124,31 @@ def is_doc_url(url: str) -> bool:
         return False
 
 
+MEDIA_EXTS = {
+    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".heic", ".bmp", ".svg",
+    ".mp4", ".webm", ".mov", ".mkv", ".m4v", ".avi",
+    ".mp3", ".m4a", ".wav", ".ogg", ".oga", ".flac", ".opus", ".aac",
+}
+MEDIA_TYPES = {
+    "image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif",
+    "image/webp": ".webp", "image/avif": ".avif", "image/heic": ".heic",
+    "image/bmp": ".bmp", "image/svg+xml": ".svg",
+    "video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov",
+    "video/x-matroska": ".mkv", "video/x-msvideo": ".avi",
+    "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a",
+    "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/ogg": ".ogg",
+    "audio/flac": ".flac", "audio/aac": ".aac", "audio/opus": ".opus",
+}
+MEDIA_LIMIT = 2_000_000_000
+
+
+def is_media_url(url: str) -> bool:
+    try:
+        return os.path.splitext(urlparse(url).path)[1].lower() in MEDIA_EXTS
+    except ValueError:
+        return False
+
+
 def is_scribd(url: str) -> bool:
     host = (urlparse(url).hostname or "").lower()
     return host == "scribd.com" or host.endswith(".scribd.com")
@@ -1238,6 +1264,49 @@ def fetch_document(url: str, page_url: str, cookies: str, out_dir: str):
     with open(path, "wb") as fh:
         fh.write(raw)
     return ("file", os.path.basename(path))
+
+
+def _media_name(url: str, ctype: str, cd: str) -> str:
+    if (ctype or "").split(";", 1)[0].strip().lower() in DOC_HTML_TYPES:
+        return ""
+    cand = urllib.parse.unquote(_cd_filename(cd)) or urllib.parse.unquote(
+        os.path.basename(urlparse(url).path))
+    ext = os.path.splitext(cand)[1].lower()
+    if ext in MEDIA_EXTS:
+        return safe_name(cand, "media" + ext)
+    guessed = MEDIA_TYPES.get(ctype.split(";", 1)[0].strip())
+    if not guessed:
+        return ""
+    return safe_name(os.path.splitext(cand)[0] + guessed, "media" + guessed)
+
+
+def save_media(url: str, cookies: str, out_dir: str) -> str:
+    """Download one media file exactly as-is (badges on images, clips, audio)."""
+    resp = _get(url, _cookie_header(cookies, url, url))
+    try:
+        final = resp.geturl()
+        if not _public_url(final):
+            raise DocError("That link redirected off a public host")
+        ctype = resp.headers.get_content_type() or ""
+        name = _media_name(final, ctype, resp.headers.get("Content-Disposition"))
+        if not name:
+            raise DocError("That link isn't a media file")
+        path = _unique_path(os.path.join(out_dir, name))
+        total = 0
+        with open(path, "wb") as fh:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MEDIA_LIMIT:
+                    fh.close()
+                    os.remove(path)
+                    raise DocError("That file is too large")
+                fh.write(chunk)
+        return os.path.basename(path)
+    finally:
+        resp.close()
 
 
 def _arxiv_pdf(url: str) -> bool:
@@ -2144,6 +2213,11 @@ def download_response(url, browser, mode, extras, cookies, done=None):
             ext = {"image/png": "png", "image/webp": "webp"}.get(ctype, "jpg")
             with open(os.path.join(tmp, f"{user}.{ext}"), "wb") as fh:
                 fh.write(raw)
+        elif is_media_url(url):
+            try:
+                save_media(url, cookies, tmp)
+            except DocError as e:
+                failure = e
         elif mode == "files" or ((is_doc_url(url) or is_scribd(url)) and mode != "everything"):
             doc_error = collect_documents(url, cookies, tmp)
             if doc_error:
@@ -2332,6 +2406,19 @@ def ext_check():
         try:
             instagram_pic_url(user, cookies)
         except ProfileError as e:
+            return jsonify(error=str(e)), 400
+        return jsonify(ok=True)
+
+    if is_media_url(url):
+        try:
+            resp = _get(url, _cookie_header(cookies, url, url))
+            try:
+                ctype = resp.headers.get_content_type() or ""
+                if not _media_name(resp.geturl(), ctype, resp.headers.get("Content-Disposition")):
+                    raise DocError("That link isn't a media file")
+            finally:
+                resp.close()
+        except DocError as e:
             return jsonify(error=str(e)), 400
         return jsonify(ok=True)
 
