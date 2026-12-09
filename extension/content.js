@@ -5,6 +5,7 @@
   const DOC_RE = /\.(pdf|docx?|xlsx?|pptx?|csv|epub|rtf|odt|ods|odp|txt)(?:[?#]|$)/i;
   const CLIP_RE = /\.(mp4|webm|mov|mkv|m4v)(?:[?#]|$)/i;
   const SOUND_RE = /\.(mp3|m4a|wav|ogg|oga|flac|opus|aac)(?:[?#]|$)/i;
+  const MEDIA_RE = /\.(jpe?g|png|gif|webp|avif|heic|bmp|svg|mp4|webm|mov|mkv|m4v|avi|mp3|m4a|wav|ogg|oga|flac|opus|aac)$/i;
   const PLAYER_MIN_W = 240, PLAYER_MIN_H = 135, AUDIO_MIN_W = 200, MAX_PLAYERS = 8;
 
   const ARROW =
@@ -48,6 +49,23 @@
     .chip.show { display: block; }
     .chip[data-kind="good"] { border-color: rgba(125,219,163,.55); color: #b9f3cf; }
     .chip[data-kind="bad"] { border-color: rgba(255,157,157,.55); color: #ffc4c4; }
+    .menu {
+      position: fixed; display: none; flex-direction: column; gap: 2px;
+      padding: 6px; border-radius: 12px; min-width: 132px;
+      background: rgba(18,18,24,.97); border: 1px solid rgba(255,255,255,.14);
+      box-shadow: 0 10px 30px rgba(0,0,0,.5); pointer-events: auto; z-index: 4;
+    }
+    .menu.on { display: flex; }
+    .menu .item {
+      display: flex; align-items: center; gap: 9px; padding: 8px 11px;
+      border: 0; border-radius: 8px; background: transparent; color: #e9e9f0;
+      font: 500 13px/1 system-ui, "Segoe UI", sans-serif; cursor: pointer; text-align: left;
+    }
+    .menu .item:hover { background: rgba(255,255,255,.1); }
+    .menu .dot { width: 7px; height: 7px; border-radius: 50%; background: #8b7bff; flex: none; }
+    .menu .item[data-kind="image"] .dot { background: #ffb74c; }
+    .menu .item[data-kind="audio"] .dot { background: #4cc2ff; }
+    .menu .item[data-kind="files"] .dot { background: #63d68a; }
   `;
   try {
     const sheet = new CSSStyleSheet();
@@ -85,6 +103,28 @@
       return "";
     }
   };
+
+  const isDirectMedia = (href) => MEDIA_RE.test(pathname(href));
+
+  function formsFor(kind, url) {
+    if (isDirectMedia(url)) return null;
+    if (kind === "video") {
+      return [
+        { mode: "video", label: "video", title: "Video" },
+        { mode: "audio", label: "audio", title: "Audio" },
+        { mode: "image", label: "picture", title: "Picture" },
+        { mode: "everything", label: "everything", title: "Everything" },
+      ];
+    }
+    if (kind === "audio") {
+      return [
+        { mode: "audio", label: "audio", title: "Audio" },
+        { mode: "image", label: "picture", title: "Picture" },
+        { mode: "everything", label: "everything", title: "Everything" },
+      ];
+    }
+    return null;
+  }
 
   function iframeSupported(src) {
     try {
@@ -189,11 +229,14 @@
 
   let busy = false;
   let attached = false;
+  let menu = null;
   async function run(url, mode, label, badge) {
     if (busy) return;
     busy = true;
     badge.classList.add("busy");
-    say("", "Sending this " + label + " to Aim with Purpose…");
+    say("", label === "everything"
+      ? "Sending all formats to Aim with Purpose…"
+      : "Sending this " + label + " to Aim with Purpose…");
     try {
       const res = await chrome.runtime.sendMessage({ type: "grab", url, mode });
       if (res && res.ok) say("good", "Download started — check your downloads.", 4000);
@@ -206,6 +249,52 @@
   }
 
   const players = new Map();
+
+  function closeMenu() {
+    if (!menu) return;
+    menu.panel.remove();
+    menu = null;
+  }
+
+  function openMenu(badge, url, kind) {
+    closeMenu();
+    const forms = formsFor(kind, url);
+    if (!forms) return false;
+    const panel = document.createElement("div");
+    panel.className = "menu";
+    for (const form of forms) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "item";
+      b.dataset.kind = form.mode === "image" ? "image" : form.mode === "audio" ? "audio" : form.mode === "files" ? "files" : "video";
+      const dot = document.createElement("span");
+      dot.className = "dot";
+      const label = document.createElement("span");
+      label.textContent = form.title;
+      b.append(dot, label);
+      b.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeMenu();
+        run(url, form.mode, form.label, badge);
+      });
+      panel.appendChild(b);
+    }
+    panel.style.visibility = "hidden";
+    root.appendChild(panel);
+    panel.classList.add("on");
+    const br = badge.getBoundingClientRect();
+    const pr = panel.getBoundingClientRect();
+    let x = br.right + 6;
+    if (x + pr.width > innerWidth - 6) x = br.left - pr.width - 6;
+    let y = br.top;
+    if (y + pr.height > innerHeight - 6) y = innerHeight - pr.height - 6;
+    panel.style.left = clamp(x, 6, innerWidth - pr.width - 6) + "px";
+    panel.style.top = clamp(y, 6, innerHeight - pr.height - 6) + "px";
+    panel.style.visibility = "";
+    menu = { panel, badge, url, kind };
+    return true;
+  }
 
   function scanPlayers() {
     const found = [];
@@ -243,7 +332,13 @@
           ev.preventDefault();
           ev.stopPropagation();
           const now = playerTarget(el);
-          if (now.url) run(now.url, now.mode, now.label, badge);
+          if (!now.url) return;
+          if (menu && menu.badge === badge) {
+            closeMenu();
+            return;
+          }
+          if (openMenu(badge, now.url, now.mode)) return;
+          run(now.url, now.mode, now.label, badge);
         });
         badge.addEventListener("mouseenter", () => clearTimeout(hideTimer));
         root.appendChild(badge);
@@ -265,6 +360,7 @@
   let hideTimer = 0;
 
   function showHover(item) {
+    closeMenu();
     current = item;
     hoverBadge.dataset.kind = item.kind;
     hoverBadge.title = "Download this " + item.label + " with Aim with Purpose";
@@ -282,10 +378,26 @@
   hoverBadge.addEventListener("click", (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
-    if (current) run(current.url, current.mode, current.label, hoverBadge);
+    if (!current) return;
+    if (menu && menu.badge === hoverBadge) {
+      closeMenu();
+      return;
+    }
+    if (openMenu(hoverBadge, current.url, current.kind)) return;
+    run(current.url, current.mode, current.label, hoverBadge);
   });
   hoverBadge.addEventListener("mouseenter", () => clearTimeout(hideTimer));
   hoverBadge.addEventListener("mouseleave", () => scheduleHide(150));
+
+  document.addEventListener("mousedown", (e) => {
+    if (!menu) return;
+    const path = e.composedPath ? e.composedPath() : [e.target];
+    if (!path.includes(host)) closeMenu();
+  }, true);
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && menu) closeMenu();
+  }, true);
 
   document.addEventListener("mouseover", (e) => {
     if (!attached) return;
@@ -307,7 +419,7 @@
       clearTimeout(hideTimer);
       return;
     }
-    if (current) scheduleHide();
+    if (current && !menu) scheduleHide();
   }, true);
 
   let frame = 0;
@@ -315,6 +427,7 @@
     if (!attached || frame) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
+      if (menu) closeMenu();
       if (current) place(current.el, hoverBadge, "tr");
       for (const [el, badge] of players) place(el, badge, "tl");
     });
@@ -341,6 +454,7 @@
   function detach() {
     if (!attached) return;
     attached = false;
+    closeMenu();
     mutation.disconnect();
     clearTimeout(scanTimer);
     current = null;

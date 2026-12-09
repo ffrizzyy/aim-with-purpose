@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Aim with Purpose",
-  "version": "1.7.2",
+  "version": "1.7.3",
   "description": "One-click download for the page you're viewing: sends it to your local Aim with Purpose app.",
   "permissions": ["activeTab", "cookies", "downloads", "contextMenus", "nativeMessaging"],
   "host_permissions": [
