@@ -106,6 +106,32 @@
 
   const isDirectMedia = (href) => MEDIA_RE.test(pathname(href));
 
+  function youtubeItem(href) {
+    // A link to one YouTube video/track (not a channel, playlist, or search).
+    let u;
+    try {
+      u = new URL(href);
+    } catch {
+      return null;
+    }
+    const h = u.hostname.toLowerCase();
+    if (h === "youtu.be") {
+      return /^\/[\w-]{5,}/.test(u.pathname) ? u.href : null;
+    }
+    if (h !== "youtube.com" && !h.endsWith(".youtube.com")) return null;
+    if (u.pathname === "/watch") return u.searchParams.get("v") ? u.href : null;
+    if (/^\/(shorts|live)\/[\w-]{5,}/.test(u.pathname)) return u.href;
+    return null;
+  }
+
+  const isSongPage = (href) => {
+    try {
+      return new URL(href).hostname.toLowerCase() === "music.youtube.com";
+    } catch {
+      return false;
+    }
+  };
+
   function formsFor(kind, url) {
     if (isDirectMedia(url)) return null;
     if (kind === "video") {
@@ -165,6 +191,11 @@
       if (!(node instanceof Element)) continue;
       const tag = node.localName;
       if (tag === "img") {
+        const link = node.closest("a[href]");
+        if (link) {
+          const yt = youtubeItem(httpUrl(link.getAttribute("href") || ""));
+          if (yt) return { el: link, kind: "audio", mode: "audio", url: yt, label: isSongPage(yt) ? "song" : "video" };
+        }
         const u = httpUrl(node.currentSrc || node.getAttribute("src") || "");
         if (u) return { el: node, kind: "image", mode: "image", url: u, label: "image" };
         continue;
@@ -184,6 +215,8 @@
       if (tag === "a") {
         const u = httpUrl(node.getAttribute("href") || "");
         if (!u) continue;
+        const yt = youtubeItem(u);
+        if (yt) return { el: node, kind: "audio", mode: "audio", url: yt, label: isSongPage(yt) ? "song" : "video" };
         const p = pathname(u);
         if (DOC_RE.test(p)) return { el: node, kind: "files", mode: "files", url: u, label: "document" };
         if (CLIP_RE.test(p)) return { el: node, kind: "video", mode: "video", url: u, label: "video" };
