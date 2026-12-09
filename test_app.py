@@ -440,6 +440,31 @@ class AppTests(unittest.TestCase):
         self.assertEqual(opts["format"], app.VIDEO_FORMAT)
         self.assertEqual(opts["merge_output_format"], "mp4")
 
+    def test_whole_playlist_downloads_every_entry(self):
+        self.assertTrue(app.is_youtube_playlist("https://music.youtube.com/playlist?list=PLabc"))
+        self.assertFalse(app.is_youtube_playlist("https://music.youtube.com/watch?v=abc&list=PLabc"))
+        self.assertFalse(app.is_youtube_playlist("https://www.youtube.com/playlist?list=PLabc"))
+
+        FakeYDL.files = ["m4a"]
+        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            r = self.client.post(
+                "/download", json={"url": "https://music.youtube.com/playlist?list=PLabc", "mode": "audio"}
+            )
+            r.get_data()
+            r.close()
+        self.assertEqual(r.status_code, 200)
+        opts = LAST["ydl"].opts
+        self.assertIsNone(opts["playlistend"])
+        self.assertEqual(opts["format"], app.AUDIO_FORMAT)
+
+        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            r = self.client.post(
+                "/download", json={"url": "https://music.youtube.com/watch?v=abc", "mode": "audio"}
+            )
+            r.get_data()
+            r.close()
+        self.assertEqual(LAST["ydl"].opts["playlistend"], 20)
+
     def test_image_mode_downloads_pictures(self):
         class PhotoYDL(FakeYDL):
             files = ["jpg"]

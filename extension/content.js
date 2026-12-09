@@ -132,7 +132,36 @@
     }
   };
 
+  const HEADER_SEL = "ytmusic-detail-header-renderer, ytmusic-playlist-header-renderer, " +
+    "ytmusic-responsive-header-renderer, ytmusic-header-renderer";
+
+  function playlistFor() {
+    let u;
+    try {
+      u = new URL(location.href);
+    } catch {
+      return "";
+    }
+    if (u.hostname !== "music.youtube.com") return "";
+    const list = u.searchParams.get("list");
+    if (!list || !/^\/(playlist|watch)$/.test(u.pathname)) return "";
+    return "https://music.youtube.com/playlist?list=" + encodeURIComponent(list);
+  }
+
+  function coverPlaylist(img) {
+    // The big header cover of a playlist page stands for the whole playlist.
+    const p = playlistFor();
+    if (!p || !img.closest(HEADER_SEL)) return "";
+    return img.getBoundingClientRect().width >= 100 ? p : "";
+  }
+
   function formsFor(kind, url) {
+    if (kind === "playlist") {
+      return [
+        { mode: "audio", label: "playlist", title: "Audio · all songs" },
+        { mode: "everything", label: "playlist", title: "Everything" },
+      ];
+    }
     if (isDirectMedia(url)) return null;
     if (kind === "video") {
       return [
@@ -196,6 +225,8 @@
           const yt = youtubeItem(httpUrl(link.getAttribute("href") || ""));
           if (yt) return { el: link, kind: "audio", mode: "audio", url: yt, label: isSongPage(yt) ? "song" : "video" };
         }
+        const pl = coverPlaylist(node);
+        if (pl) return { el: node, kind: "playlist", mode: "audio", url: pl, label: "playlist" };
         const u = httpUrl(node.currentSrc || node.getAttribute("src") || "");
         if (u) return { el: node, kind: "image", mode: "image", url: u, label: "image" };
         continue;
@@ -260,16 +291,15 @@
     badge.classList.add("on");
   }
 
-  let busy = false;
   let attached = false;
   let menu = null;
   async function run(url, mode, label, badge) {
-    if (busy) return;
-    busy = true;
     badge.classList.add("busy");
-    say("", label === "everything"
-      ? "Sending all formats to Aim with Purpose…"
-      : "Sending this " + label + " to Aim with Purpose…");
+    say("", label === "playlist"
+      ? "Sending the whole playlist to Aim with Purpose…"
+      : label === "everything"
+        ? "Sending all formats to Aim with Purpose…"
+        : "Sending this " + label + " to Aim with Purpose…");
     try {
       const res = await chrome.runtime.sendMessage({ type: "grab", url, mode });
       if (res && res.ok) say("good", "Download started — check your downloads.", 4000);
@@ -278,7 +308,6 @@
       say("bad", "Could not reach the extension. Reload the page and try again.", 8000);
     }
     badge.classList.remove("busy");
-    busy = false;
   }
 
   const players = new Map();

@@ -1011,6 +1011,17 @@ def what_for(url: str) -> str:
     return "song" if (urlparse(url).hostname or "").lower() == "music.youtube.com" else "video"
 
 
+def is_youtube_playlist(url: str) -> bool:
+    """True for an explicit music.youtube.com playlist page."""
+    try:
+        p = urlparse(url)
+    except ValueError:
+        return False
+    return ((p.hostname or "").lower() == "music.youtube.com"
+            and p.path.rstrip("/") == "/playlist"
+            and "list=" in (p.query or ""))
+
+
 def is_youtube(url: str) -> bool:
     host = (urlparse(url).hostname or "").lower()
     return any(host == h or host.endswith("." + h) for h in ("youtube.com", "youtu.be"))
@@ -2260,6 +2271,8 @@ def download_response(url, browser, mode, extras, cookies, done=None):
                         "outtmpl": os.path.join(tmp, "%(title)s.%(ext)s" if title_name else "%(id)s.%(ext)s"),
                         "format": fmt,
                     }
+                    if is_youtube_playlist(url):
+                        opts["playlistend"] = None  # an explicit playlist means every song
                     if merge:
                         opts["merge_output_format"] = "mp4"
                     if thumbnail:
