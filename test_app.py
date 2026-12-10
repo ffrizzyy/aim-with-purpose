@@ -520,6 +520,109 @@ class AppTests(unittest.TestCase):
         self.assertEqual(r.status_code, 400)
         self.assertIn("skipped", r.get_json()["error"])
 
+    def test_skip_report_names_song_with_link(self):
+        class TitledYDL(FakeYDL):
+            files = ["m4a"]
+
+            def extract_info(self, url, download=False):
+                if url.startswith("ytsearch"):
+                    return {"entries": []}
+                return {"entries": [{"id": "rawsong1", "title": "Lost Song",
+                                     "uploader": "Artist", "duration": 200}]}
+
+            def download(self, urls):
+                if any("rawsong1" in u for u in urls):
+                    self.opts["logger"].error("ERROR: [youtube] rawsong1: Video unavailable")
+                    return
+                super().download(urls)
+                self.opts["logger"].error("ERROR: [youtube] rawsong1: Video unavailable")
+
+        with mock.patch.object(app, "YoutubeDL", TitledYDL):
+            r = self.client.post(
+                "/download", json={"url": "https://music.youtube.com/playlist?list=PLabc", "mode": "audio"}
+            )
+            data = r.get_data()
+            self.assertEqual(r.status_code, 200)
+            r.close()
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            report = zf.read("skipped songs.txt").decode("utf-8")
+        self.assertIn("Lost Song — Unavailable — https://music.youtube.com/watch?v=rawsong1", report)
+
+    def test_playlist_retries_transient_skips(self):
+        class FlakyYDL(FakeYDL):
+            files = ["m4a"]
+            calls = 0
+
+            def download(self, urls):
+                type(self).calls += 1
+                super().download(urls)
+                if type(self).calls == 1:
+                    self.opts["logger"].error("ERROR: [youtube] rawsong1: Video unavailable")
+
+        with mock.patch.object(app, "YoutubeDL", FlakyYDL):
+            r = self.client.post(
+                "/download", json={"url": "https://music.youtube.com/playlist?list=PLabc", "mode": "audio"}
+            )
+            data = r.get_data()
+            self.assertEqual(r.status_code, 200)
+            # recovered on retry -> one song, no skip report, direct download
+            self.assertIn('filename="Singer - x.m4a"', r.headers.get("Content-Disposition"))
+            self.assertEqual(data, b"payload-m4a")
+            r.close()
+        retries = [o for o in LAST["passes"] if o.get("sleep_interval")]
+        self.assertEqual(len(retries), 1)
+        self.assertTrue(retries[0]["ignoreerrors"])
+        self.assertEqual(retries[0]["max_sleep_interval"], 3)
+
+    def test_playlist_falls_back_to_alternate_upload(self):
+        class DeadThenAlt(FakeYDL):
+            files = ["m4a"]
+
+            def extract_info(self, url, download=False):
+                if url.startswith("ytsearch"):
+                    return {"entries": [
+                        {"id": "bad111", "title": "Lost Song (Karaoke)", "uploader": "Sing King",
+                         "duration": 200},
+                        {"id": "alt999", "title": "Lost Song", "uploader": "Artist - Topic",
+                         "duration": 201},
+                    ]}
+                return {"entries": [{"id": "rawsong1", "title": "Lost Song",
+                                     "uploader": "Artist", "duration": 200}]}
+
+            def download(self, urls):
+                if any("rawsong1" in u for u in urls):
+                    self.opts["logger"].error("ERROR: [youtube] rawsong1: Video unavailable")
+                    return
+                super().download(urls)
+                if not any("alt999" in u for u in urls):
+                    self.opts["logger"].error("ERROR: [youtube] rawsong1: Video unavailable")
+
+        with mock.patch.object(app, "YoutubeDL", DeadThenAlt):
+            r = self.client.post(
+                "/download", json={"url": "https://music.youtube.com/playlist?list=PLabc", "mode": "audio"}
+            )
+            data = r.get_data()
+            self.assertEqual(r.status_code, 200)
+            r.close()
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            self.assertIn("Singer - x.m4a", zf.namelist())
+            report = zf.read("skipped songs.txt").decode("utf-8")
+        self.assertIn("Downloaded 1 of 1 songs; skipped 0", report)
+        self.assertIn("Replaced with an alternate upload", report)
+        self.assertIn("Lost Song — Artist - Topic", report)
+
+    def test_pick_alternate_prefers_official_upload(self):
+        entries = [
+            {"id": "live", "title": "Song (Live at Wembley)", "uploader": "Artist", "duration": 300},
+            {"id": "cover", "title": "Song (Cover)", "uploader": "Fan", "duration": 300},
+            {"id": "short", "title": "Song", "uploader": "Fan", "duration": 45},
+            {"id": "far", "title": "Song", "uploader": "Fan", "duration": 500},
+            {"id": "ok", "title": "Song (Official Audio)", "uploader": "Artist - Topic", "duration": 301},
+        ]
+        self.assertEqual(app.pick_alternate(entries, "Song", "Artist", 300)["id"], "ok")
+        self.assertIsNone(app.pick_alternate(entries, "Another Song", "Artist", 300))
+        self.assertIsNone(app.pick_alternate([], "Song", "Artist", 300))
+
     def test_ext_check_playlist_uses_flat_listing(self):
         class EntriesYDL(FakeYDL):
             info = {"entries": [{"id": "abc123", "title": "One"}]}

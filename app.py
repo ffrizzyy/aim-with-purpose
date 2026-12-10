@@ -1192,7 +1192,7 @@ class _YtdlErrors:
 
 
 def playlist_titles(url: str, browser: str, cookies: str) -> dict:
-    """Cheap flat listing of a playlist: video id -> title."""
+    """Cheap flat listing of a playlist: video id -> title, uploader, duration."""
     try:
         with cookie_file(cookies) as cookiefile:
             opts = {**base_opts(browser, cookiefile), "skip_download": True,
@@ -1204,7 +1204,11 @@ def playlist_titles(url: str, browser: str, cookies: str) -> dict:
     titles = {}
     for entry in (meta or {}).get("entries") or []:
         if entry and entry.get("id"):
-            titles[entry["id"]] = entry.get("title") or entry["id"]
+            titles[entry["id"]] = {
+                "title": entry.get("title") or entry["id"],
+                "uploader": entry.get("uploader") or entry.get("channel") or "",
+                "duration": entry.get("duration") or 0,
+            }
     return titles
 
 
@@ -1231,23 +1235,98 @@ def _finished(folder: str) -> bool:
                for f in os.listdir(folder))
 
 
-def write_skipped(folder: str, errors: list, titles: dict):
-    """Add 'skipped songs.txt' so the user sees what the playlist left out."""
-    lines, seen = [], set()
+def parse_skips(errors: list) -> list:
+    """Unique (video id, reason) pairs from collected yt-dlp error lines."""
+    out, seen = [], set()
     for raw in errors:
         msg = re.sub(r"^ERROR:\s*", "", str(raw)).strip()
         match = re.search(r"\[[^\]]*\]\s*([\w-]{6,}):\s*(.*)$", msg)
         vid, reason = (match.group(1), match.group(2)) if match else ("", msg)
-        if vid in seen:
+        key = vid or msg
+        if key in seen:
             continue
-        seen.add(vid)
-        label = titles.get(vid) or (f"https://music.youtube.com/watch?v={vid}" if vid else "Unknown song")
-        lines.append(f"{label} — {short_reason(reason)}")
+        seen.add(key)
+        out.append((vid, reason))
+    return out
+
+
+SEARCH_BANNED = ("cover", "live at", "live from", "(live", "remix", "instrumental",
+                 "karaoke", "reaction", "slowed", "nightcore", "8d audio", "mashup",
+                 "tutorial", "guitar lesson", "piano version", "1 hour", "10 hours",
+                 "loop", "live lounge")
+MAX_ALTERNATES = 30
+SKIP_RETRY_COOLDOWN = 20
+
+
+def song_tokens(text: str) -> list:
+    return [t for t in re.findall(r"[a-z0-9]+", (text or "").lower())]
+
+
+def pick_alternate(entries: list, title: str, artist: str, duration: float):
+    """Best alternate upload for a dead song, or None.
+
+    Keeps only clips whose title contains the whole song name, rejects
+    covers/live/loops, and prefers official channels and matching lengths.
+    """
+    want = song_tokens(title)
+    if not want:
+        return None
+    best = None
+    for entry in entries or []:
+        if not entry or not entry.get("title"):
+            continue
+        low = entry["title"].lower()
+        if any(b in low for b in SEARCH_BANNED):
+            continue
+        have = set(song_tokens(entry["title"]))
+        if not all(t in have for t in want):
+            continue
+        secs = entry.get("duration") or 0
+        if secs and not 60 <= secs <= 900:
+            continue
+        if duration and secs and abs(secs - duration) > 30:
+            continue
+        uploader = (entry.get("uploader") or entry.get("channel") or "").lower()
+        score = 0
+        if uploader.endswith("- topic"):
+            score += 30
+        if "vevo" in uploader:
+            score += 20
+        if artist and artist.lower() in uploader:
+            score += 10
+        if duration and secs and abs(secs - duration) <= 5:
+            score += 5
+        if best is None or score > best[0]:
+            best = (score, entry)
+    return best[1] if best else None
+
+
+def write_skipped(folder: str, errors: list, titles: dict, replaced=()):
+    """Add 'skipped songs.txt' so the user sees what the playlist left out.
+
+    Every line carries the video link, so the exact song can be retried later
+    even when another artist has a song with the same title.
+    """
+    lines = []
+    for vid, reason in parse_skips(errors):
+        info = titles.get(vid) or {}
+        label = info.get("title") if isinstance(info, dict) else info
+        if not vid:
+            lines.append(f"Unknown song — {short_reason(reason)}")
+        elif label:
+            lines.append(f"{label} — {short_reason(reason)} — https://music.youtube.com/watch?v={vid}")
+        else:
+            lines.append(f"https://music.youtube.com/watch?v={vid} — {short_reason(reason)}")
     done = sum(1 for f in os.listdir(folder)
                if os.path.isfile(os.path.join(folder, f)) and not f.endswith((".part", ".ytdl", ".txt")))
     header = f"Downloaded {done} of {done + len(lines)} songs; skipped {len(lines)}:\n\n"
+    text = header + "\n".join(lines) + "\n"
+    if replaced:
+        text += "\nReplaced with an alternate upload:\n\n"
+        text += "\n".join(f"{title} — {uploader or 'alternate upload'} — {found}"
+                          for title, uploader, found in replaced) + "\n"
     with open(os.path.join(folder, "skipped songs.txt"), "w", encoding="utf-8") as fh:
-        fh.write(header + "\n".join(lines) + "\n")
+        fh.write(text)
     return len(lines)
 
 
@@ -2696,8 +2775,100 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
                         pass
                 raise first
 
+            def song_outtmpl():
+                return os.path.join(tmp, "%(artist,uploader)s - %(title)s.%(ext)s"
+                                    if what == "song" else "%(id)s.%(ext)s")
+
+            def retry_skips(errors):
+                # YouTube's "Video unavailable" is often transient throttling
+                # after a big batch; retrying the exact ids usually recovers it.
+                ids, seen = [], set()
+                for vid, _reason in parse_skips(errors):
+                    if vid and vid not in seen:
+                        seen.add(vid)
+                        ids.append(vid)
+                if not ids:
+                    return errors
+                job_set(job, note=f"Retrying {len(ids)} skipped song{'s' if len(ids) != 1 else ''}…")
+                if len(ids) >= SKIP_RETRY_COOLDOWN:
+                    time.sleep(30)
+                again: list = []
+                try:
+                    with cookie_file(cookies) as cookiefile:
+                        opts = {
+                            **base_opts(browser, cookiefile),
+                            "outtmpl": song_outtmpl(),
+                            "format": AUDIO_FORMAT,
+                            "socket_timeout": 30,
+                            "ignoreerrors": True,
+                            "logger": _YtdlErrors(again),
+                            # Slightly spaced-out requests read as human, not a bot.
+                            "sleep_interval": 1,
+                            "max_sleep_interval": 3,
+                        }
+                        if extras["cover"]:
+                            opts["writethumbnail"] = True
+                        if extras["text"]:
+                            opts["writedescription"] = True
+                        if job is not None:
+                            opts["progress_hooks"] = [_job_progress(job)]
+                            opts["postprocessor_hooks"] = [_job_pp(job)]
+                        with YoutubeDL(opts) as ydl:
+                            ydl.download([f"https://www.youtube.com/watch?v={vid}" for vid in ids])
+                except Exception:
+                    return errors  # the retry itself broke; keep the original report
+                return again
+
+            def alternate_skips(errors, info_by_id):
+                # Last resort for truly dead entries: an official re-upload.
+                left, replaced, tried = [], [], 0
+                for vid, reason in parse_skips(errors):
+                    info = info_by_id.get(vid) or {}
+                    title = info.get("title") or ""
+                    artist = info.get("uploader") or ""
+                    cand = None
+                    if title and tried < MAX_ALTERNATES:
+                        tried += 1
+                        job_set(job, note=f"Trying another upload of {title[:48]}…")
+                        try:
+                            with YoutubeDL({"quiet": True, "no_warnings": True,
+                                            "skip_download": True, "extract_flat": True,
+                                            "socket_timeout": 20}) as ydl:
+                                meta = ydl.extract_info(f"ytsearch8:{artist} {title}".strip(),
+                                                        download=False)
+                            cand = pick_alternate((meta or {}).get("entries"), title, artist,
+                                                  info.get("duration") or 0)
+                        except Exception:
+                            cand = None
+                    ok = False
+                    if cand and cand.get("id"):
+                        try:
+                            with cookie_file(cookies) as cookiefile:
+                                opts = {**base_opts(browser, cookiefile),
+                                        "outtmpl": song_outtmpl(),
+                                        "format": AUDIO_FORMAT, "socket_timeout": 30}
+                                if job is not None:
+                                    opts["progress_hooks"] = [_job_progress(job)]
+                                    opts["postprocessor_hooks"] = [_job_pp(job)]
+                                with YoutubeDL(opts) as ydl:
+                                    ydl.download([f"https://www.youtube.com/watch?v={cand['id']}"])
+                            ok = True
+                        except Exception:
+                            ok = False
+                    if ok:
+                        replaced.append((title or cand.get("title") or vid,
+                                         cand.get("uploader") or cand.get("channel") or "",
+                                         cand.get("title") or cand["id"]))
+                    elif vid:
+                        left.append(f"ERROR: [youtube] {vid}: {reason}")
+                    else:
+                        left.append(f"ERROR: {reason}")
+                return left, replaced
+
             whole = is_youtube_playlist(url)
             skipped = [] if whole else None
+            replaced: list = []
+            details = None
 
             try:
                 job_set(job, note="Downloading…")
@@ -2730,6 +2901,11 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
                                 text=extras["text"], title_name=what == "song", skip=skipped)
                         except Exception as e:
                             failure = failure or e
+                    if whole and skipped:
+                        details = playlist_titles(url, browser, cookies)
+                        skipped = retry_skips(skipped)
+                        if skipped and details:
+                            skipped, replaced = alternate_skips(skipped, details)
                     if what == "song":
                         tidy_song_names(tmp)
                 else:
@@ -2741,10 +2917,10 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
                 doc_error = collect_documents(url, cookies, tmp)
                 if doc_error and failure is None and not os.listdir(tmp):
                     failure = DocError(doc_error)
-            if whole and skipped:
+            if whole and (skipped or replaced):
                 if _finished(tmp):
-                    job_set(job, skipped=write_skipped(
-                        tmp, skipped, playlist_titles(url, browser, cookies)))
+                    titles = details if details is not None else playlist_titles(url, browser, cookies)
+                    job_set(job, skipped=write_skipped(tmp, skipped, titles, replaced))
                 elif failure is None:
                     failure = DocError(
                         "Every song in that playlist was skipped — private, removed, or region-locked")

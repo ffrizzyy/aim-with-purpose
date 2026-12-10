@@ -1,7 +1,7 @@
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 9, 2, 0),
-    prodvers=(1, 9, 2, 0),
+    filevers=(1, 9, 3, 0),
+    prodvers=(1, 9, 3, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -14,12 +14,12 @@ VSVersionInfo(
       StringTable('040904B0', [
         StringStruct('CompanyName', 'ffrizzy'),
         StringStruct('FileDescription', 'Aim with Purpose'),
-        StringStruct('FileVersion', '1.9.2'),
+        StringStruct('FileVersion', '1.9.3'),
         StringStruct('InternalName', 'Aim with Purpose'),
         StringStruct('LegalCopyright', 'Copyright (c) 2026 ffrizzy. MIT License.'),
         StringStruct('OriginalFilename', 'Aim with Purpose.exe'),
         StringStruct('ProductName', 'Aim with Purpose'),
-        StringStruct('ProductVersion', '1.9.2'),
+        StringStruct('ProductVersion', '1.9.3'),
       ]),
     ]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])]),
