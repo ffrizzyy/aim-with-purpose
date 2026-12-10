@@ -460,7 +460,8 @@ class AppTests(unittest.TestCase):
     def test_whole_playlist_downloads_every_entry(self):
         self.assertTrue(app.is_youtube_playlist("https://music.youtube.com/playlist?list=PLabc"))
         self.assertFalse(app.is_youtube_playlist("https://music.youtube.com/watch?v=abc&list=PLabc"))
-        self.assertFalse(app.is_youtube_playlist("https://www.youtube.com/playlist?list=PLabc"))
+        self.assertTrue(app.is_youtube_playlist("https://www.youtube.com/playlist?list=PLabc"))
+        self.assertFalse(app.is_youtube_playlist("https://www.youtube.com/watch?v=abc&list=PLabc"))
 
         FakeYDL.files = ["m4a"]
         with mock.patch.object(app, "YoutubeDL", FakeYDL):

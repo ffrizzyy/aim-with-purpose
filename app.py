@@ -1144,14 +1144,15 @@ def what_for(url: str) -> str:
 
 
 def is_youtube_playlist(url: str) -> bool:
-    """True for an explicit music.youtube.com playlist page."""
+    """True for an explicit YouTube playlist page (music. or regular)."""
     try:
         p = urlparse(url)
     except ValueError:
         return False
-    return ((p.hostname or "").lower() == "music.youtube.com"
-            and p.path.rstrip("/") == "/playlist"
-            and "list=" in (p.query or ""))
+    host = (p.hostname or "").lower()
+    if host != "youtube.com" and not host.endswith(".youtube.com"):
+        return False
+    return p.path.rstrip("/") == "/playlist" and "list=" in (p.query or "")
 
 
 def tidy_song_names(folder: str):
@@ -2842,42 +2843,47 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
             def retry_skips(errors):
                 # YouTube's "Video unavailable" is often transient throttling
                 # after a big batch; retrying the exact ids usually recovers it.
-                ids, seen = [], set()
-                for vid, _reason in parse_skips(errors):
-                    if vid and vid not in seen:
-                        seen.add(vid)
-                        ids.append(vid)
-                if not ids:
-                    return errors
-                job_set(job, note=f"Retrying {len(ids)} skipped song{'s' if len(ids) != 1 else ''}…")
-                if len(ids) >= SKIP_RETRY_COOLDOWN:
-                    time.sleep(30)
-                again: list = []
-                try:
-                    with cookie_file(cookies) as cookiefile:
-                        opts = {
-                            **base_opts(browser, cookiefile),
-                            "outtmpl": song_outtmpl(),
-                            "format": AUDIO_FORMAT,
-                            "socket_timeout": 30,
-                            "ignoreerrors": True,
-                            "logger": _YtdlErrors(again),
-                            # Slightly spaced-out requests read as human, not a bot.
-                            "sleep_interval": 1,
-                            "max_sleep_interval": 3,
-                        }
-                        if extras["cover"]:
-                            opts["writethumbnail"] = True
-                        if extras["text"]:
-                            opts["writedescription"] = True
-                        if job is not None:
-                            opts["progress_hooks"] = [_job_progress(job)]
-                            opts["postprocessor_hooks"] = [_job_pp(job)]
-                        with YoutubeDL(opts) as ydl:
-                            ydl.download([f"https://www.youtube.com/watch?v={vid}" for vid in ids])
-                except Exception:
-                    return errors  # the retry itself broke; keep the original report
-                return again
+                for _attempt in range(2):
+                    ids, seen = [], set()
+                    for vid, _reason in parse_skips(errors):
+                        if vid and vid not in seen:
+                            seen.add(vid)
+                            ids.append(vid)
+                    if not ids:
+                        return errors
+                    job_set(job, note=f"Retrying {len(ids)} skipped song{'s' if len(ids) != 1 else ''}…")
+                    if len(ids) >= SKIP_RETRY_COOLDOWN:
+                        time.sleep(30)
+                    again: list = []
+                    try:
+                        with cookie_file(cookies) as cookiefile:
+                            opts = {
+                                **base_opts(browser, cookiefile),
+                                "outtmpl": song_outtmpl(),
+                                "format": AUDIO_FORMAT,
+                                "socket_timeout": 30,
+                                "ignoreerrors": True,
+                                "logger": _YtdlErrors(again),
+                                # Slightly spaced-out requests read as human, not a bot.
+                                "sleep_interval": 1,
+                                "max_sleep_interval": 3,
+                            }
+                            if extras["cover"]:
+                                opts["writethumbnail"] = True
+                            if extras["text"]:
+                                opts["writedescription"] = True
+                            if job is not None:
+                                opts["progress_hooks"] = [_job_progress(job)]
+                                opts["postprocessor_hooks"] = [_job_pp(job)]
+                            with YoutubeDL(opts) as ydl:
+                                ydl.download([f"https://www.youtube.com/watch?v={vid}" for vid in ids])
+                    except Exception:
+                        return errors  # the retry itself broke; keep the original report
+                    # A pass that recovers nothing won't get luckier on a repeat.
+                    if not again or len(again) >= len(ids):
+                        return again
+                    errors = again
+                return errors
 
             def alternate_skips(errors, info_by_id):
                 # Last resort for truly dead entries: an official re-upload.
