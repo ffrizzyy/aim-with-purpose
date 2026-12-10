@@ -3,6 +3,8 @@
 import io
 import json
 import os
+import shutil
+import tempfile
 import unittest
 import urllib.error
 import zipfile
@@ -45,7 +47,10 @@ class FakeYDL:
 
     def download(self, urls):
         for ext in type(self).files:
-            path = self.opts["outtmpl"] % {"id": "abc123", "title": "x", "ext": ext}
+            path = self.opts["outtmpl"] % {
+                "id": "abc123", "title": "x", "ext": ext,
+                "artist,uploader": "Singer", "artist": "Singer", "uploader": "Singer",
+            }
             with open(path, "wb") as fh:
                 fh.write(b"payload-" + ext.encode())
 
@@ -418,7 +423,7 @@ class AppTests(unittest.TestCase):
             r.close()
         opts = LAST["ydl"].opts
         self.assertEqual(opts["format"], app.AUDIO_FORMAT)
-        self.assertTrue(opts["outtmpl"].endswith("%(title)s.%(ext)s"))
+        self.assertTrue(opts["outtmpl"].endswith("%(artist,uploader)s - %(title)s.%(ext)s"))
         self.assertNotIn("merge_output_format", opts)
         self.assertNotIn("postprocessors", opts)
 
@@ -464,6 +469,17 @@ class AppTests(unittest.TestCase):
             r.get_data()
             r.close()
         self.assertEqual(LAST["ydl"].opts["playlistend"], 20)
+
+    def test_song_names_strip_topic_suffix(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            for name in ("Singer - Topic - Song.m4a", "Plain.mp4", "Band - Track.m4a"):
+                with open(os.path.join(tmp, name), "wb") as fh:
+                    fh.write(b"x")
+            app.tidy_song_names(tmp)
+            self.assertEqual(sorted(os.listdir(tmp)), ["Band - Track.m4a", "Plain.mp4", "Singer - Song.m4a"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def test_image_mode_downloads_pictures(self):
         class PhotoYDL(FakeYDL):

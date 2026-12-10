@@ -1022,6 +1022,20 @@ def is_youtube_playlist(url: str) -> bool:
             and "list=" in (p.query or ""))
 
 
+def tidy_song_names(folder: str):
+    """Turn 'Singer - Topic - Title' into 'Singer - Title' after a song download."""
+    for name in os.listdir(folder):
+        fixed = re.sub(r"^(.*?) - Topic - ", r"\1 - ", name)
+        if fixed == name:
+            continue
+        src, dst = os.path.join(folder, name), os.path.join(folder, fixed)
+        if not os.path.exists(dst):
+            try:
+                os.replace(src, dst)
+            except OSError:
+                pass
+
+
 def is_youtube(url: str) -> bool:
     host = (urlparse(url).hostname or "").lower()
     return any(host == h or host.endswith("." + h) for h in ("youtube.com", "youtu.be"))
@@ -2268,7 +2282,11 @@ def download_response(url, browser, mode, extras, cookies, done=None):
                 with cookie_file(c) as cookiefile:
                     opts = {
                         **base_opts(b, cookiefile),
-                        "outtmpl": os.path.join(tmp, "%(title)s.%(ext)s" if title_name else "%(id)s.%(ext)s"),
+                        "outtmpl": os.path.join(
+                            tmp,
+                            "%(artist,uploader)s - %(title)s.%(ext)s" if title_name
+                            else "%(id)s.%(ext)s",
+                        ),
                         "format": fmt,
                     }
                     if is_youtube_playlist(url):
@@ -2318,6 +2336,8 @@ def download_response(url, browser, mode, extras, cookies, done=None):
                 elif mode == "audio":
                     run_any(AUDIO_FORMAT, thumbnail=extras["cover"], text=extras["text"],
                             title_name=what == "song")
+                    if what == "song":
+                        tidy_song_names(tmp)
                 else:
                     run_any(VIDEO_FORMAT, merge=True, thumbnail=extras["cover"],
                             subs=extras["subs"], text=extras["text"])
