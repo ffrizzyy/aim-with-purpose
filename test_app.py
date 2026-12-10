@@ -581,6 +581,7 @@ class AppTests(unittest.TestCase):
         job = self.client.get("/jobs").get_json()["jobs"][0]
         self.assertEqual(job["status"], "error")
         self.assertTrue(job["error"])
+        self.assertEqual(job["note"], "")
 
     def test_jobs_busy_keeps_server_alive(self):
         self.assertFalse(app.jobs_busy())

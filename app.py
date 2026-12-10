@@ -2473,7 +2473,7 @@ def job_done(job, file_name=""):
 
 
 def job_fail(job, message):
-    job_set(job, status="error", error=message, speed=None, eta=None,
+    job_set(job, status="error", error=message, note="", speed=None, eta=None,
             finished=time.time())
 
 
