@@ -12,9 +12,10 @@ Built by **ffrizzy** with [Flask](https://flask.palletsprojects.com/) and [yt-dl
 
 ## Download for Windows
 
-Get the latest **Aim-with-Purpose.exe** from the [Releases page](https://github.com/ffrizzyy/aim-with-purpose/releases/latest) and double-click it. No Python install is needed.
+Get the latest **Aim-with-Purpose.zip** from the [Releases page](https://github.com/ffrizzyy/aim-with-purpose/releases/latest), unzip it anywhere, and double-click **Aim with Purpose.exe** inside. No Python install is needed.
 
 - Windows 10/11, 64-bit.
+- The app is a folder (the exe plus an `_internal` folder) rather than a single file — nothing unpacks on launch, so it starts in about a second. Keep the exe and `_internal` together; moving the exe alone will break it.
 - The same release includes **Aim-with-Purpose-extension.zip**, the one-click Edge/Chrome extension. Unzip it, then load it unpacked from `edge://extensions` (see below).
 - The build is unsigned, so SmartScreen may say *"Windows protected your PC"* — choose **More info → Run anyway**.
 - **ffmpeg** must still be installed and on your `PATH` for HD video+audio merging.
@@ -36,8 +37,8 @@ Get the latest **Aim-with-Purpose.exe** from the [Releases page](https://github.
 - **Live download queue** — every download appears in one list with a progress bar, percent, speed, and time left. The web UI shows it under the download card, the extension popup shows the same list, and supported pages get a slim progress bar along the bottom edge while a download runs (green when finished, red if it failed). For playlists it tracks each song (“3 of 9”) and the overall progress.
 - **Stops with the tab** — close the last tab and the server shuts down within a few seconds, closing any Edge window it opened. Active downloads hold it open until they finish, so a playlist is never cut off mid-transfer.
 - **One-click extension** — a toolbar popup, plus a download badge on the media of every page while the extension is enabled: point at any image or link to a document/video/audio file and a badge appears with its type already detected, and large players keep one in their corner. Each badge sends that item's own address (streaming players send the page), and items that can produce more than one format open a small list — Video/Audio/Picture/Everything for a video, Audio/Picture/Everything for a song — so you pick what to save. Links to a single YouTube video, including music.youtube.com songs, get the same badge on hover, and a music.youtube.com playlist's cover offers the whole playlist at once. Private, removed, or region-locked songs no longer cancel a playlist download — they are skipped, everything else is saved, and a `skipped songs.txt` at the top of the ZIP names each one with the reason. Badges stay clickable while earlier downloads run, so you can queue several items in a row. Badges exist only while the app is running — close it and the page is left exactly as it was. A **Run Aim with Purpose** button starts the app when it isn't running (after a one-time launcher install).
-- **Single instance, always** — a Windows named mutex plus a `/health` probe make it impossible to run two servers; a second launch just opens the existing tab. Clicking **Run** in the extension repeatedly while the app boots also waits for the first launch instead of stacking new ones — the two entries you may see in Task Manager are the normal self-extractor and server of the one-file build, not two apps.
-- **Windows .exe** — a self-contained build for Windows 10/11: double-click and the UI opens. Nothing to install but ffmpeg.
+- **Single instance, always** — a Windows named mutex plus a `/health` probe make it impossible to run two servers; a second launch just opens the existing tab. Clicking **Run** in the extension repeatedly while the app boots also waits for the first launch instead of stacking new ones.
+- **Windows build** — a self-contained folder for Windows 10/11: double-click the exe and the UI opens in about a second. Nothing to install but ffmpeg.
 - **One-file app** — the entire front end (HTML/CSS/JS) is embedded in `app.py`.
 
 ## Requirements
@@ -65,7 +66,7 @@ Flask is capped below 4.0 so majors can't break the app silently. yt-dlp is inte
 
 ### Windows app (.exe)
 
-Download **`Aim-with-Purpose.exe`** from the [latest release](https://github.com/ffrizzyy/aim-with-purpose/releases/latest) and double-click it. SmartScreen may warn because the build is unsigned — choose **More info → Run anyway**. Add `ffmpeg.exe` to your `PATH` first if you want HD video.
+Download **`Aim-with-Purpose.zip`** from the [latest release](https://github.com/ffrizzyy/aim-with-purpose/releases/latest), unzip it, and double-click **Aim with Purpose.exe** in the unzipped folder. SmartScreen may warn because the build is unsigned — choose **More info → Run anyway**. Add `ffmpeg.exe` to your `PATH` first if you want HD video.
 
 ### Windows (from source)
 
@@ -133,7 +134,7 @@ The extension only contacts `127.0.0.1:5000`. Because the badge script runs on e
 When the app isn't running, the popup shows **Run Aim with Purpose** instead of the download button. A browser extension can't start programs by itself, so this uses Chrome/Edge *native messaging* with a tiny launcher that is registered once:
 
 1. Keep `Aim with Purpose.exe` somewhere permanent.
-2. Run **`native\install_launcher.bat`** from the unzipped extension folder (or `extension\native\install_launcher.bat` in the repo). It finds the exe automatically — the extension folder, its parent folders and their `dist\` subfolders, `Downloads`, `Desktop`, or the path from a previous install. If your exe lives elsewhere, pass the path:
+2. Run **`native\install_launcher.bat`** from the unzipped extension folder (or `extension\native\install_launcher.bat` in the repo). It finds the exe automatically — a folder build under the extension folder, its parent folders and their `dist\` subfolders, `Downloads`, `Desktop`, a legacy single-file exe, or the path from a previous install. If your exe lives elsewhere, pass the path:
    ```
    install_launcher.bat "C:\Apps\Aim with Purpose\Aim with Purpose.exe"
    ```

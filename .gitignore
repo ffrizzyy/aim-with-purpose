@@ -23,4 +23,5 @@ desktop.ini
 build/
 dist/
 *.spec
+!Aim with Purpose.spec
 

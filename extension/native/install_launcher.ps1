@@ -40,12 +40,7 @@ $ExtDir = Split-Path -Parent $ScriptDir
 
 function Find-AppExe {
     $names = @("Aim with Purpose.exe", "Aim-with-Purpose.exe")
-    if (Test-Path $ManifestPath) {
-        try {
-            $old = (Get-Content $ManifestPath -Raw | ConvertFrom-Json).path
-            if ($old -and (Test-Path $old)) { return $old }
-        } catch {}
-    }
+    $folders = @("Aim with Purpose", "Aim-with-Purpose")
     $dirs = @()
     foreach ($d in @($ExtDir, (Split-Path -Parent $ExtDir), (Split-Path -Parent (Split-Path -Parent $ExtDir)))) {
         if (-not $d) { continue }
@@ -54,11 +49,28 @@ function Find-AppExe {
     }
     $dirs += (Join-Path $env:USERPROFILE "Downloads")
     $dirs += (Join-Path $env:USERPROFILE "Desktop")
+    # Folder builds first: they start in about a second.
+    foreach ($d in $dirs) {
+        foreach ($f in $folders) {
+            foreach ($n in $names) {
+                $p = Join-Path (Join-Path $d $f) $n
+                if (Test-Path $p) { return [IO.Path]::GetFullPath($p) }
+            }
+        }
+    }
+    # Legacy single-file exe.
     foreach ($d in $dirs) {
         foreach ($n in $names) {
             $p = Join-Path $d $n
             if (Test-Path $p) { return [IO.Path]::GetFullPath($p) }
         }
+    }
+    # Whatever was registered before, if it still exists.
+    if (Test-Path $ManifestPath) {
+        try {
+            $old = (Get-Content $ManifestPath -Raw | ConvertFrom-Json).path
+            if ($old -and (Test-Path $old)) { return $old }
+        } catch {}
     }
     return $null
 }

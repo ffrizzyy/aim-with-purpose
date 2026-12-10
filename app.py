@@ -17,6 +17,7 @@ Only download content you own or have permission to save.
 import base64
 import gzip
 import html as html_lib
+import importlib.util
 import io
 import ipaddress
 import json
@@ -51,10 +52,15 @@ try:
 except ImportError:
     websocket = None
 
-try:
-    from yt_dlp import YoutubeDL
-except ImportError:
+if importlib.util.find_spec("yt_dlp") is None:
     raise SystemExit("yt-dlp is not installed. Run: pip install yt-dlp")
+
+
+def YoutubeDL(*args, **kwargs):
+    # Loaded on the first download: yt-dlp is the slowest import and nothing
+    # at startup needs it, so the window opens about a second sooner.
+    from yt_dlp import YoutubeDL as _YoutubeDL
+    return _YoutubeDL(*args, **kwargs)
 
 app = Flask(__name__)
 
@@ -3019,8 +3025,17 @@ def health():
 
 
 def already_running(url):
+    # A fast TCP check first: on some Windows setups connecting to a closed
+    # loopback port blocks for seconds before refusing, so a full HTTP probe
+    # with a timeout would stall startup. A live app accepts instantly.
+    parts = urlparse(url)
     try:
-        with urllib.request.urlopen(url + "/health", timeout=1.5) as r:
+        with socket.create_connection((parts.hostname, parts.port or 80), timeout=0.25):
+            pass
+    except OSError:
+        return False
+    try:
+        with urllib.request.urlopen(url + "/health", timeout=1.0) as r:
             return json.loads(r.read()).get("app") == "aim-with-purpose"
     except Exception:
         return False
@@ -3129,7 +3144,7 @@ def native_host(url):
         running = already_running(url)
         if running:
             break
-        time.sleep(0.2)
+        time.sleep(0.15)
     if not running and _claim_launch():
         launch_app()
     _native_write({"ok": True, "running": running})
@@ -3147,7 +3162,9 @@ if __name__ == "__main__":
         sys.stdout = open(os.devnull, "w")
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w")
-    if already_running(URL) or not single_instance():
+    # The named mutex is the single-instance gate, and it is instant. Only a
+    # second launch waits for the running server; the first one starts at once.
+    if not single_instance():
         for _ in range(30):
             if already_running(URL):
                 break

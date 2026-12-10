@@ -19,7 +19,7 @@ function setMessage(text, kind) {
 
 async function appRunning() {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 1500);
+  const timer = setTimeout(() => ctrl.abort(), 600);
   try {
     const res = await fetch(`${BASE}/health`, { cache: "no-store", signal: ctrl.signal });
     if (!res.ok) return false;
