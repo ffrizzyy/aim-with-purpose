@@ -1036,6 +1036,88 @@ def tidy_song_names(folder: str):
                 pass
 
 
+class _YtdlErrors:
+    """Collects yt-dlp error lines instead of printing them.
+
+    Used with ignoreerrors on playlists so one private or region-locked
+    entry doesn't cancel the rest; the lines become the skipped list.
+    """
+
+    def __init__(self, sink: list):
+        self.sink = sink
+
+    def debug(self, msg):
+        pass
+
+    def info(self, msg):
+        pass
+
+    def warning(self, msg):
+        pass
+
+    def error(self, msg):
+        self.sink.append(str(msg))
+
+
+def playlist_titles(url: str, browser: str, cookies: str) -> dict:
+    """Cheap flat listing of a playlist: video id -> title."""
+    try:
+        with cookie_file(cookies) as cookiefile:
+            opts = {**base_opts(browser, cookiefile), "skip_download": True,
+                    "extract_flat": "in_playlist", "playlistend": None, "socket_timeout": 20}
+            with YoutubeDL(opts) as ydl:
+                meta = ydl.extract_info(url, download=False)
+    except Exception:
+        return {}
+    titles = {}
+    for entry in (meta or {}).get("entries") or []:
+        if entry and entry.get("id"):
+            titles[entry["id"]] = entry.get("title") or entry["id"]
+    return titles
+
+
+def short_reason(msg: str) -> str:
+    text = msg.strip()
+    low = text.lower()
+    if "private" in low:
+        return "Private video"
+    if "country" in low or "region" in low or "geo" in low:
+        return "Not available in your region"
+    if "members-only" in low or "join this channel" in low:
+        return "Members-only video"
+    if "age" in low and ("restrict" in low or "confirm" in low):
+        return "Age-restricted"
+    if "sign in" in low or "login" in low or "logged in" in low:
+        return "Needs a login"
+    if "removed" in low or "deleted" in low or "terminated" in low or "unavailable" in low:
+        return "Unavailable"
+    return re.sub(r"^ERROR:\s*", "", text)[:120]
+
+
+def _finished(folder: str) -> bool:
+    return any(os.path.isfile(os.path.join(folder, f)) and not f.endswith((".part", ".ytdl"))
+               for f in os.listdir(folder))
+
+
+def write_skipped(folder: str, errors: list, titles: dict):
+    """Add 'skipped songs.txt' so the user sees what the playlist left out."""
+    lines, seen = [], set()
+    for raw in errors:
+        msg = re.sub(r"^ERROR:\s*", "", str(raw)).strip()
+        match = re.search(r"\[[^\]]*\]\s*([\w-]{6,}):\s*(.*)$", msg)
+        vid, reason = (match.group(1), match.group(2)) if match else ("", msg)
+        if vid in seen:
+            continue
+        seen.add(vid)
+        label = titles.get(vid) or (f"https://music.youtube.com/watch?v={vid}" if vid else "Unknown song")
+        lines.append(f"{label} — {short_reason(reason)}")
+    done = sum(1 for f in os.listdir(folder)
+               if os.path.isfile(os.path.join(folder, f)) and not f.endswith((".part", ".ytdl", ".txt")))
+    header = f"Downloaded {done} of {done + len(lines)} songs; skipped {len(lines)}:\n\n"
+    with open(os.path.join(folder, "skipped songs.txt"), "w", encoding="utf-8") as fh:
+        fh.write(header + "\n".join(lines) + "\n")
+
+
 def is_youtube(url: str) -> bool:
     host = (urlparse(url).hostname or "").lower()
     return any(host == h or host.endswith("." + h) for h in ("youtube.com", "youtu.be"))
@@ -2278,7 +2360,7 @@ def download_response(url, browser, mode, extras, cookies, done=None):
                 return True
 
             def run(b, c, fmt, *, merge=False, thumbnail=False, subs=False, text=False,
-                    ignore=False, title_name=False):
+                    ignore=False, title_name=False, skip=None):
                 with cookie_file(c) as cookiefile:
                     opts = {
                         **base_opts(b, cookiefile),
@@ -2299,7 +2381,11 @@ def download_response(url, browser, mode, extras, cookies, done=None):
                         opts.update(writesubtitles=True, writeautomaticsub=True, subtitleslangs=["en", "id"])
                     if text:
                         opts["writedescription"] = True
-                    if ignore:
+                    if skip is not None:
+                        # One bad entry must not cancel the whole playlist.
+                        opts["ignoreerrors"] = True
+                        opts["logger"] = _YtdlErrors(skip)
+                    elif ignore:
                         opts["ignoreerrors"] = True
                     with YoutubeDL(opts) as ydl:
                         ydl.download([url])
@@ -2317,6 +2403,9 @@ def download_response(url, browser, mode, extras, cookies, done=None):
                         pass
                 raise first
 
+            whole = is_youtube_playlist(url)
+            skipped = [] if whole else None
+
             try:
                 if mode == "image":
                     meta = extract_any()
@@ -2330,12 +2419,22 @@ def download_response(url, browser, mode, extras, cookies, done=None):
                     kinds = page_kinds(meta)
                     run_any(EVERY_FORMAT, merge=True,
                             thumbnail=("video" in kinds) or extras["cover"],
-                            subs=extras["subs"], text=extras["text"], ignore=True)
+                            subs=extras["subs"], text=extras["text"], ignore=True,
+                            skip=skipped)
                     if "audio" in kinds:
-                        run_any(AUDIO_FORMAT, ignore=True)
+                        run_any(AUDIO_FORMAT, ignore=True, skip=skipped)
                 elif mode == "audio":
                     run_any(AUDIO_FORMAT, thumbnail=extras["cover"], text=extras["text"],
-                            title_name=what == "song")
+                            title_name=what == "song", skip=skipped)
+                    if whole and skipped and not _finished(tmp) and (cookies or browser):
+                        # Every entry failed with cookies; maybe an anonymous
+                        # run would have worked, as for single videos.
+                        skipped.clear()
+                        try:
+                            run("", "", AUDIO_FORMAT, thumbnail=extras["cover"],
+                                text=extras["text"], title_name=what == "song", skip=skipped)
+                        except Exception as e:
+                            failure = failure or e
                     if what == "song":
                         tidy_song_names(tmp)
                 else:
@@ -2347,6 +2446,12 @@ def download_response(url, browser, mode, extras, cookies, done=None):
                 doc_error = collect_documents(url, cookies, tmp)
                 if doc_error and failure is None and not os.listdir(tmp):
                     failure = DocError(doc_error)
+            if whole and skipped:
+                if _finished(tmp):
+                    write_skipped(tmp, skipped, playlist_titles(url, browser, cookies))
+                elif failure is None:
+                    failure = DocError(
+                        "Every song in that playlist was skipped — private, removed, or region-locked")
 
         files = sorted(
             f for f in os.listdir(tmp)
@@ -2471,7 +2576,7 @@ def ext_check():
                 "skip_download": True,
                 "socket_timeout": 20,
             }
-            if mode == "video":
+            if mode == "video" or is_youtube_playlist(url):
                 opts["extract_flat"] = "in_playlist"  # page-level check, no per-entry fetch
             with YoutubeDL(opts) as ydl:
                 return ydl.extract_info(url, download=False)
@@ -2495,6 +2600,13 @@ def ext_check():
             return jsonify(error=friendly(e, what_for(url), mode)), 400
     if not meta:
         return jsonify(error="Nothing found"), 404
+
+    if is_youtube_playlist(url):
+        # Flat entries carry no format info; a private song inside must not
+        # fail the check. Per-song failures are reported after the download.
+        if not any(e for e in meta.get("entries") or []):
+            return jsonify(error="Nothing found"), 404
+        return jsonify(ok=True)
 
     if mode in ("image", "audio"):
         kinds = page_kinds(meta)

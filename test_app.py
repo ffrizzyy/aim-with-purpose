@@ -470,6 +470,68 @@ class AppTests(unittest.TestCase):
             r.close()
         self.assertEqual(LAST["ydl"].opts["playlistend"], 20)
 
+    def test_playlist_skips_bad_entries_and_reports(self):
+        class PartialYDL(FakeYDL):
+            files = ["m4a"]
+
+            def download(self, urls):
+                super().download(urls)
+                self.opts["logger"].error(
+                    "ERROR: [youtube] rawsong1: Private video. Sign in if you've been granted access")
+
+        with mock.patch.object(app, "YoutubeDL", PartialYDL):
+            r = self.client.post(
+                "/download", json={"url": "https://music.youtube.com/playlist?list=PLabc", "mode": "audio"}
+            )
+            data = r.get_data()
+            self.assertEqual(r.status_code, 200)
+            self.assertIn("aim-with-purpose.zip", r.headers.get("Content-Disposition"))
+            r.close()
+        down = [o for o in LAST["passes"] if "format" in o][0]
+        self.assertTrue(down.get("ignoreerrors"))
+        self.assertIn("logger", down)
+
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            names = zf.namelist()
+            self.assertIn("Singer - x.m4a", names)
+            self.assertIn("skipped songs.txt", names)
+            report = zf.read("skipped songs.txt").decode("utf-8")
+        self.assertIn("Downloaded 1 of 2 songs", report)
+        self.assertIn("https://music.youtube.com/watch?v=rawsong1", report)
+        self.assertIn("Private video", report)
+
+    def test_playlist_all_skipped_returns_error(self):
+        class AllBadYDL(FakeYDL):
+            def download(self, urls):
+                self.opts["logger"].error("ERROR: [youtube] gone1234: Video unavailable")
+
+        with mock.patch.object(app, "YoutubeDL", AllBadYDL):
+            r = self.client.post(
+                "/download", json={"url": "https://music.youtube.com/playlist?list=PLabc", "mode": "audio"}
+            )
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("skipped", r.get_json()["error"])
+
+    def test_ext_check_playlist_uses_flat_listing(self):
+        class EntriesYDL(FakeYDL):
+            info = {"entries": [{"id": "abc123", "title": "One"}]}
+
+        with mock.patch.object(app, "YoutubeDL", EntriesYDL):
+            r = self.client.post(
+                "/ext/check", json={"url": "https://music.youtube.com/playlist?list=PLabc", "mode": "audio"}
+            )
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(LAST["ydl"].opts.get("extract_flat"), "in_playlist")
+
+        class EmptyYDL(FakeYDL):
+            info = {"entries": []}
+
+        with mock.patch.object(app, "YoutubeDL", EmptyYDL):
+            r = self.client.post(
+                "/ext/check", json={"url": "https://music.youtube.com/playlist?list=PLabc", "mode": "audio"}
+            )
+        self.assertEqual(r.status_code, 404)
+
     def test_song_names_strip_topic_suffix(self):
         tmp = tempfile.mkdtemp()
         try:
