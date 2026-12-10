@@ -188,6 +188,10 @@ class AppTests(unittest.TestCase):
         with app.JOBS_LOCK:
             app.JOBS.clear()
         app.STOP_AT = None
+        try:
+            os.unlink(app.LAUNCH_MARK)
+        except OSError:
+            pass
         app.TABS_SEEN = False
 
     def test_index_renders_with_security_headers(self):
@@ -908,10 +912,20 @@ class AppTests(unittest.TestCase):
         with mock.patch.object(app, "_native_read", return_value={"type": "start"}), \
                 mock.patch.object(app, "_native_write") as write, \
                 mock.patch.object(app, "already_running", return_value=False), \
+                mock.patch.object(app, "_claim_launch", return_value=True), \
                 mock.patch.object(app, "launch_app") as launch:
             app.native_host("http://127.0.0.1:5000")
         launch.assert_called_once_with()
         write.assert_called_once_with({"ok": True, "running": False})
+
+    def test_native_host_waits_when_a_launch_is_in_flight(self):
+        with mock.patch.object(app, "_native_read", return_value={"type": "start"}), \
+                mock.patch.object(app, "_native_write"), \
+                mock.patch.object(app, "already_running", return_value=False), \
+                mock.patch.object(app, "_claim_launch", return_value=False), \
+                mock.patch.object(app, "launch_app") as launch:
+            app.native_host("http://127.0.0.1:5000")
+        launch.assert_not_called()
 
     def test_native_host_skips_launch_when_running(self):
         with mock.patch.object(app, "_native_read", return_value={"type": "start"}), \

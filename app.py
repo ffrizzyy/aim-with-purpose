@@ -3125,11 +3125,11 @@ def native_host(url):
     """Chrome/Edge native messaging host: start the app, then reply."""
     _native_read()
     running = False
-    for _ in range(3):  # a busy app can answer /health slowly; ask twice before launching
+    for _ in range(2):  # a busy app can answer /health slowly; ask twice before launching
         running = already_running(url)
         if running:
             break
-        time.sleep(0.4)
+        time.sleep(0.2)
     if not running and _claim_launch():
         launch_app()
     _native_write({"ok": True, "running": running})
@@ -3159,7 +3159,13 @@ if __name__ == "__main__":
     print(f"Aim with Purpose is running at {URL}  (close the tab to stop)")
     threading.Thread(target=reap_tabs, daemon=True).start()
     if not os.environ.get("AWP_NO_BROWSER"):
-        threading.Timer(1.0, lambda: webbrowser.open(URL)).start()
+        def open_tab():
+            for _ in range(60):
+                if already_running(URL):
+                    break
+                time.sleep(0.05)
+            webbrowser.open(URL)
+        threading.Thread(target=open_tab, daemon=True).start()
     try:
         app.run(host="127.0.0.1", port=5000, debug=False, threaded=True)
     finally:
