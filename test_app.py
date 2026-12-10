@@ -187,6 +187,10 @@ class AppTests(unittest.TestCase):
             app.EXT_BUSY_AT = 0.0
         with app.JOBS_LOCK:
             app.JOBS.clear()
+        with app.WORKERS_LOCK:
+            app.WORKERS.clear()
+        with app.KILL_LOCK:
+            app.KILL_QUEUE.clear()
         app.STOP_AT = None
         try:
             os.unlink(app.LAUNCH_MARK)
@@ -710,6 +714,49 @@ class AppTests(unittest.TestCase):
         self.assertEqual(listed[0]["status"], "error")
         self.assertIn("stalled", listed[0]["error"])
         self.assertEqual(listed[0]["note"], "")
+
+    def test_stalled_job_queues_hard_cancel(self):
+        job = app.job_new("https://x.com/a", "video", "ext")
+        with app.JOBS_LOCK:
+            job.update(status="running", updated=time.time() - app.JOB_STALL - 5)
+        self.assertFalse(app.jobs_busy())
+        with mock.patch.object(app, "_kill_worker") as kill:
+            app.drain_kills()
+        kill.assert_called_once_with(job["id"])
+
+    def test_kill_worker_targets_only_its_temp_folder(self):
+        with app.WORKERS_LOCK:
+            app.WORKERS["job42"] = r"C:\Temp\aim_with_purpose_k1"
+        run = mock.Mock()
+        with mock.patch.object(app.subprocess, "run", run):
+            app._kill_worker("job42")
+        env = run.call_args[1]["env"]
+        self.assertEqual(env["AWP_MARK"], r"C:\Temp\aim_with_purpose_k1")
+        self.assertEqual(env["AWP_APP_PID"], str(os.getpid()))
+        self.assertEqual(run.call_args[1]["timeout"], 15)
+        run.reset_mock()
+        with mock.patch.object(app.subprocess, "run", run):
+            app._kill_worker("unknown")
+        run.assert_not_called()
+
+    def test_download_registers_and_retires_worker(self):
+        seen = {}
+
+        class PeekYDL(FakeYDL):
+            def download(self, urls):
+                with app.WORKERS_LOCK:
+                    seen["keys"] = list(app.WORKERS)
+                super().download(urls)
+
+        with mock.patch.object(app, "YoutubeDL", PeekYDL):
+            r = self.client.post(
+                "/download", json={"url": "https://music.youtube.com/watch?v=abc", "mode": "audio"}
+            )
+            r.get_data()
+            r.close()
+        self.assertEqual(len(seen["keys"]), 1)
+        with app.WORKERS_LOCK:
+            self.assertEqual(app.WORKERS, {})
 
     def test_progress_hook_does_not_revive_failed_job(self):
         job = app.job_new("https://x.com/a", "video", "ext")

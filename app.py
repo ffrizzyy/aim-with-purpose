@@ -2382,6 +2382,7 @@ def reap_tabs():
     global STOP_AT
     while True:
         time.sleep(0.75)
+        drain_kills()
         now = time.time()
         with EXT_BUSY_LOCK:
             busy = EXT_BUSY > 0 and now - EXT_BUSY_AT < 3600
@@ -2629,6 +2630,12 @@ def _job_expire_queued(now):
             j.update(status="error", error="Never started", finished=now, updated=now)
 
 
+WORKERS = {}          # job id -> temp folder of its running download
+WORKERS_LOCK = threading.Lock()
+KILL_QUEUE = []       # stalled job ids waiting for their child processes to be killed
+KILL_LOCK = threading.Lock()
+
+
 def _job_stall(now):
     # A dead connection can leave a worker thread hung with no progress hook
     # ever firing; without this the row says "Downloading…" forever.
@@ -2636,6 +2643,49 @@ def _job_stall(now):
         if j["status"] == "running" and now - j["updated"] > JOB_STALL:
             j.update(status="error", note="", speed=None, eta=None, finished=now, updated=now,
                      error=f"Download stalled — no progress for {JOB_STALL // 60} minutes")
+            with KILL_LOCK:
+                KILL_QUEUE.append(j["id"])
+
+
+def _kill_worker(job_id):
+    """Tree-kill the child processes (ffmpeg etc.) of one stalled job.
+
+    Python can't cancel a thread, but the heavy children are subprocesses and
+    their command line carries this job's unique temp folder — so only this
+    job's processes match, never another concurrent download's.
+    """
+    if os.name != "nt" or not job_id:
+        return
+    with WORKERS_LOCK:
+        tmp = WORKERS.get(job_id)
+        if not tmp:
+            return
+        WORKERS.pop(job_id, None)
+    # -Command ignores trailing argv, so the values travel as environment vars.
+    script = (
+        "$app = [int]$env:AWP_APP_PID; $mark = $env:AWP_MARK; "
+        "Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq $app -and "
+        "$_.CommandLine -and $_.CommandLine.Contains($mark) } | "
+        "ForEach-Object { taskkill /F /T /PID $_.ProcessId }"
+    )
+    env = dict(os.environ, AWP_APP_PID=str(os.getpid()), AWP_MARK=tmp)
+    try:
+        subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
+def drain_kills():
+    """Run queued stalls outside JOBS_LOCK: killing a process can take seconds."""
+    with KILL_LOCK:
+        ids = list(KILL_QUEUE)
+        KILL_QUEUE.clear()
+    for job_id in ids:
+        _kill_worker(job_id)
 
 
 def jobs_public():
@@ -2667,6 +2717,16 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
     failure = None
     what = what_for(url)
     job_set(job, status="running", error="", finished=None, note="Reading…")
+    worker_key = job.get("id") if job else None
+    if worker_key:
+        with WORKERS_LOCK:
+            WORKERS[worker_key] = tmp
+
+    def retire_worker():
+        if worker_key:
+            with WORKERS_LOCK:
+                WORKERS.pop(worker_key, None)
+
     try:
         user = instagram_username(url)
         if user:
@@ -2964,6 +3024,7 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
                 if close:
                     close()
                 shutil.rmtree(tmp, ignore_errors=True)
+                retire_worker()
                 if done:
                     done()
 
@@ -2973,6 +3034,7 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
     finally:
         if not handed_off:
             shutil.rmtree(tmp, ignore_errors=True)
+            retire_worker()
             if done:
                 done()
 
