@@ -132,4 +132,70 @@ $("go").addEventListener("click", async () => {
 
 $("run").addEventListener("click", startApp);
 
+/* live download queue */
+const isActive = s => s === "queued" || s === "running";
+const isEnded = s => s === "done" || s === "error";
+const rate = bps => !bps ? "" :
+  bps >= 1048576 ? (bps / 1048576).toFixed(1) + " MB/s" : Math.max(1, Math.round(bps / 1024)) + " KB/s";
+const eta = s => s == null ? "" :
+  s >= 60 ? Math.floor(s / 60) + "m " + String(Math.round(s % 60)).padStart(2, "0") + "s" : Math.round(s) + "s";
+const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
+
+function renderJobs(jobs) {
+  const box = $("queue");
+  box.hidden = !jobs.length;
+  if (!jobs.length) return;
+  const active = jobs.filter(j => isActive(j.status));
+  const done = jobs.filter(j => j.status === "done").length;
+  const bad = jobs.filter(j => j.status === "error").length;
+  const nums = active.map(j => j.progress).filter(p => typeof p === "number");
+  const overall = !active.length ? 1
+    : nums.length === active.length ? nums.reduce((a, b) => a + b, 0) / active.length : null;
+  $("qcount").textContent = [
+    active.length ? active.length + " running" : "",
+    done ? done + " done" : "",
+    bad ? bad + " failed" : "",
+  ].filter(Boolean).join(" · ");
+  const fill = $("qfill");
+  fill.classList.toggle("ind", overall === null);
+  fill.style.width = overall === null ? "" : Math.round(overall * 100) + "%";
+  const list = $("qlist");
+  list.textContent = "";
+  jobs.slice(0, 5).forEach(j => {
+    const li = document.createElement("li");
+    li.className = "qitem";
+    li.dataset.status = j.status;
+    const t = document.createElement("div");
+    t.className = "qt";
+    t.textContent = j.title || hostOf(j.url) || "Download";
+    t.title = j.url || "";
+    const m = document.createElement("div");
+    m.className = "qm";
+    const pct = typeof j.progress === "number" ? Math.round(j.progress * 100) + "%" : "";
+    m.textContent = j.status === "queued" ? "Queued"
+      : j.status === "done" ? "Done"
+      : j.status === "error" ? "Failed"
+      : ([pct, rate(j.speed), j.eta != null ? eta(j.eta) : ""].filter(Boolean).join(" ") || "…");
+    const bar = document.createElement("div");
+    bar.className = "qbar";
+    const i = document.createElement("i");
+    i.style.width = isEnded(j.status) ? "100%"
+      : typeof j.progress === "number" ? Math.round(j.progress * 100) + "%" : "0%";
+    bar.appendChild(i);
+    li.append(t, m, bar);
+    list.appendChild(li);
+  });
+}
+
+async function pollJobs() {
+  try {
+    const res = await chrome.runtime.sendMessage({ type: "jobs" });
+    renderJobs(res && res.ok ? res.jobs || [] : []);
+  } catch {
+    renderJobs([]);
+  }
+}
+setInterval(pollJobs, 1000);
+pollJobs();
+
 init();

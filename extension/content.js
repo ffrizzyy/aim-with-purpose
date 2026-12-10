@@ -39,8 +39,23 @@
     .badge[data-kind="files"] { border-color: #63d68a; }
     .badge.busy { opacity: .5; cursor: progress; }
     .badge.on { display: flex; }
-    .chip {
+    .bar {
       position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
+      width: min(90vw, 360px); padding: 9px 12px 10px; border-radius: 12px;
+      background: rgba(18,18,24,.96); border: 1px solid rgba(255,255,255,.14);
+      color: #e9e9f0; font: 500 12px/1.35 system-ui, "Segoe UI", sans-serif;
+      display: none; pointer-events: none; box-shadow: 0 8px 24px rgba(0,0,0,.45);
+    }
+    .bar.on { display: block; }
+    .bar .brow { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+    .bar .btitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bar .bpct { flex: none; color: #b9b9c6; }
+    .bar .btrack { height: 4px; border-radius: 99px; overflow: hidden; background: rgba(255,255,255,.12); }
+    .bar .bfill { height: 100%; width: 0; border-radius: inherit; background: #8b7bff; transition: width .3s ease; }
+    .bar[data-state="done"] .bfill { background: #63d68a; }
+    .bar[data-state="bad"] .bfill { background: #ff8585; }
+    .chip {
+      position: fixed; left: 50%; bottom: 78px; transform: translateX(-50%);
       max-width: min(90vw, 420px); padding: 9px 14px; border-radius: 10px;
       background: rgba(18,18,24,.96); border: 1px solid rgba(255,255,255,.14);
       color: #e9e9f0; font: 500 13px/1.35 system-ui, "Segoe UI", sans-serif;
@@ -78,6 +93,69 @@
   }
 
   const chip = root.querySelector(".chip");
+
+  const bar = document.createElement("div");
+  bar.className = "bar";
+  bar.innerHTML =
+    '<div class="brow"><span class="btitle"></span><span class="bpct"></span></div>' +
+    '<div class="btrack"><div class="bfill"></div></div>';
+  root.appendChild(bar);
+  const barTitle = bar.querySelector(".btitle");
+  const barPct = bar.querySelector(".bpct");
+  const barFill = bar.querySelector(".bfill");
+
+  let jobsTimer = 0;
+  let sawActive = false;
+  let barTimer = 0;
+  const isActive = (s) => s === "queued" || s === "running";
+
+  function renderBar(jobs) {
+    const active = jobs.filter((j) => isActive(j.status));
+    if (active.length) {
+      clearTimeout(barTimer);
+      sawActive = true;
+      const nums = active.map((j) => j.progress).filter((p) => typeof p === "number");
+      const overall = nums.length === active.length
+        ? nums.reduce((a, b) => a + b, 0) / active.length : null;
+      const now = active.find((j) => j.status === "running") || active[0];
+      bar.dataset.state = "run";
+      barTitle.textContent = (now.item || now.title || "Downloading") +
+        (active.length > 1 ? "  +" + (active.length - 1) : "");
+      barPct.textContent = overall == null ? "…" : Math.round(overall * 100) + "%";
+      barFill.style.width = overall == null ? "34%" : Math.round(overall * 100) + "%";
+      bar.classList.add("on");
+      return;
+    }
+    if (!sawActive) return;
+    sawActive = false;
+    const done = jobs.filter((j) => j.status === "done").length;
+    const bad = jobs.filter((j) => j.status === "error").length;
+    bar.dataset.state = bad ? "bad" : "done";
+    barTitle.textContent = bad
+      ? "Download finished with errors"
+      : "Download complete" + (done > 1 ? " — " + done + " files" : "");
+    barPct.textContent = "";
+    barFill.style.width = "100%";
+    bar.classList.add("on");
+    barTimer = setTimeout(() => bar.classList.remove("on"), 2800);
+  }
+
+  async function jobsLoop() {
+    if (!attached) return;
+    clearTimeout(jobsTimer);
+    let next = 4000;
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "jobs" });
+      if (res && res.ok) {
+        const jobs = res.jobs || [];
+        renderBar(jobs);
+        next = jobs.some((j) => isActive(j.status)) ? 1000 : 4000;
+      }
+    } catch {
+      // The background worker was reloaded; the status poll re-attaches.
+    }
+    if (attached) jobsTimer = setTimeout(jobsLoop, next);
+  }
 
   function say(kind, text, hideAfter) {
     clearTimeout(say.timer);
@@ -511,6 +589,7 @@
     if (document.body) {
       mutation.observe(document.body, { childList: true, subtree: true });
     }
+    jobsLoop();
   }
 
   function detach() {
@@ -519,6 +598,10 @@
     closeMenu();
     mutation.disconnect();
     clearTimeout(scanTimer);
+    clearTimeout(jobsTimer);
+    clearTimeout(barTimer);
+    sawActive = false;
+    bar.classList.remove("on");
     current = null;
     hoverBadge.classList.remove("on");
     for (const [, badge] of players) badge.remove();

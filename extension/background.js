@@ -90,10 +90,29 @@ async function appRunning() {
   }
 }
 
+async function getJobs() {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 2000);
+  try {
+    const res = await fetch(`${BASE}/jobs`, { cache: "no-store", signal: ctrl.signal });
+    if (!res.ok) return { ok: false };
+    const data = await res.json().catch(() => ({}));
+    return { ok: true, jobs: data.jobs || [] };
+  } catch {
+    return { ok: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg) return;
   if (msg.type === "status") {
     appRunning().then((running) => sendResponse({ running }));
+    return true;
+  }
+  if (msg.type === "jobs") {
+    getJobs().then(sendResponse);
     return true;
   }
   if (msg.type !== "grab") return;

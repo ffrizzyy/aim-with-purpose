@@ -187,9 +187,10 @@ try {
       var(--bg-0);
   }
   .stack { width: 100%; max-width: 480px; display: grid; gap: 22px;
-           grid-template-areas: "title" "card" "works" "note"; }
+           grid-template-areas: "title" "card" "queue" "works" "note"; }
   .stack > main { grid-area: card; }
   .title { grid-area: title; }
+  .queue { grid-area: queue; }
   .works { grid-area: works; }
   .note { grid-area: note; }
   .logo { position: absolute; top: 22px; left: 26px; width: 52px; height: auto; }
@@ -340,6 +341,33 @@ try {
   .note { display: flex; align-items: center; justify-content: center; gap: 7px; font-size: 11px; color: var(--fg-faint); }
   .note .ico { width: 14px; height: 14px; }
 
+  /* download queue */
+  .queue { display: grid; gap: 10px; padding: 14px; border-radius: 20px;
+           background: linear-gradient(180deg, var(--preview-a), var(--preview-b));
+           border: 1px solid var(--preview-line); box-shadow: inset 0 1px 0 var(--preview-top); }
+  .qhead { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .qhead b { font-size: 13px; font-weight: 600; color: var(--fg-mid); }
+  .qhead span { font-size: 12px; color: var(--fg-faint); }
+  .track { height: 6px; border-radius: 99px; overflow: hidden; background: var(--inset-a);
+           box-shadow: inset 0 1px 2px var(--inset-shadow); }
+  .fill { height: 100%; width: 0; border-radius: inherit; background: var(--primary-fill); transition: width .35s ease; }
+  .fill.ind { width: 34%; animation: slide 1.2s ease-in-out infinite; }
+  @keyframes slide { from { margin-left: -34%; } to { margin-left: 100%; } }
+  .qlist { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 264px; overflow-y: auto; }
+  .qitem { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; padding: 9px 11px;
+           border-radius: 13px; background: var(--option); border: 1px solid var(--card-line); }
+  .qitem .qtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--fg); }
+  .qitem .qmeta { font-size: 11px; color: var(--fg-faint); white-space: nowrap; }
+  .qitem .qtrack { grid-column: 1 / -1; height: 4px; border-radius: 99px; overflow: hidden; background: var(--inset-a); }
+  .qitem .qfill { height: 100%; width: 0; border-radius: inherit; background: var(--primary-fill); transition: width .3s ease; }
+  .qitem .qsub { grid-column: 1 / -1; font-size: 11px; color: var(--fg-faint); overflow: hidden;
+                 text-overflow: ellipsis; white-space: nowrap; }
+  .qitem[data-status="done"] .qfill { background: var(--ok); }
+  .qitem[data-status="error"] .qfill { background: var(--err); }
+  .qitem[data-status="error"] .qmeta, .qitem[data-status="error"] .qsub { color: var(--err-fg); }
+  .qclear { justify-self: start; padding: 0; border: 0; background: none; color: var(--fg-faint);
+            font-size: 11px; text-decoration: underline; cursor: pointer; }
+
   /* centered, highlighted title */
   .title { margin: 0 0 4px; text-align: center; font-size: clamp(30px, 6.4vw, 46px); line-height: 1.15;
            font-weight: 700; letter-spacing: -.02em; color: var(--fg); }
@@ -364,7 +392,7 @@ try {
 
   @media (min-width: 900px) {
     .stack { max-width: 880px; grid-template-columns: minmax(0, 480px) minmax(0, 1fr); column-gap: 56px;
-             grid-template-areas: "title title" "card works" "note works"; align-items: start; }
+             grid-template-areas: "title title" "card works" "queue works" "note works"; align-items: start; }
     .works { padding-top: 6px; }
   }
   @media (max-width: 400px) {
@@ -505,6 +533,13 @@ try {
 
   <div id="status" role="status"></div>
 </main>
+
+<section id="queue" class="queue rise" style="--d:.25s" hidden aria-label="Downloads">
+  <div class="qhead"><b>Downloads</b><span id="qcount"></span></div>
+  <div class="track"><div id="qfill" class="fill"></div></div>
+  <ul id="qlist" class="qlist"></ul>
+  <button id="qclear" class="qclear" type="button" hidden>Clear finished</button>
+</section>
 
 <section class="works rise" style="--d:.3s"><span class="lead">Works with</span><div id="sites"></div></section>
 
@@ -681,6 +716,97 @@ async function save() {
   else setStatus('err', firstErr);
   busy(false);
 }
+
+/* download queue + overall progress bar */
+const rateText = bps => !bps ? '' :
+  bps >= 1048576 ? (bps / 1048576).toFixed(1) + ' MB/s' : Math.max(1, Math.round(bps / 1024)) + ' KB/s';
+const etaText = s => s == null ? '' :
+  s >= 60 ? Math.floor(s / 60) + 'm ' + String(Math.round(s % 60)).padStart(2, '0') + 's' : Math.round(s) + 's';
+const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+const ended = s => s === 'done' || s === 'error';
+let lastJobs = [];
+let hiddenDone = new Set();
+
+function jobRow(j) {
+  const li = document.createElement('li');
+  li.className = 'qitem';
+  li.dataset.status = j.status;
+  const title = document.createElement('div');
+  title.className = 'qtitle';
+  title.textContent = j.title || hostOf(j.url) || 'Download';
+  title.title = j.url || '';
+  const meta = document.createElement('div');
+  meta.className = 'qmeta';
+  const pct = typeof j.progress === 'number' ? Math.round(j.progress * 100) + '%' : '';
+  if (j.status === 'queued') meta.textContent = 'Queued';
+  else if (j.status === 'done') meta.textContent = 'Done';
+  else if (j.status === 'error') meta.textContent = 'Failed';
+  else meta.textContent = [pct, rateText(j.speed), j.eta != null ? 'ETA ' + etaText(j.eta) : '']
+    .filter(Boolean).join(' · ') || 'Working…';
+  const track = document.createElement('div');
+  track.className = 'qtrack';
+  const fill = document.createElement('div');
+  fill.className = 'qfill';
+  fill.style.width = j.status === 'done' || j.status === 'error' ? '100%'
+    : typeof j.progress === 'number' ? Math.round(j.progress * 100) + '%' : '0%';
+  track.appendChild(fill);
+  li.append(title, meta, track);
+  const parts = [];
+  if (j.item && j.item !== j.title) parts.push(j.item);
+  if (j.entries_total) parts.push(j.entries_done + ' of ' + j.entries_total);
+  if (j.skipped) parts.push(j.skipped + ' skipped');
+  if (j.note) parts.push(j.note);
+  if (j.status === 'error' && j.error) parts.push(j.error);
+  if (j.status === 'done' && j.file) parts.push(j.file);
+  if (parts.length) {
+    const sub = document.createElement('div');
+    sub.className = 'qsub';
+    sub.textContent = parts.join(' · ');
+    sub.title = sub.textContent;
+    li.appendChild(sub);
+  }
+  return li;
+}
+
+function renderQueue(jobs) {
+  lastJobs = jobs;
+  hiddenDone = new Set([...hiddenDone].filter(id =>
+    jobs.some(j => j.id === id && ended(j.status))));
+  const shown = jobs.filter(j => !(ended(j.status) && hiddenDone.has(j.id)));
+  $('queue').hidden = !shown.length;
+  if (!shown.length) return;
+  const active = shown.filter(j => j.status === 'queued' || j.status === 'running');
+  const doneN = shown.filter(j => j.status === 'done').length;
+  const errN = jobs.filter(j => j.status === 'error').length;
+  const nums = active.map(j => j.progress).filter(p => typeof p === 'number');
+  const overall = !active.length ? 1
+    : nums.length === active.length ? nums.reduce((a, b) => a + b, 0) / active.length : null;
+  $('qcount').textContent = [
+    active.length ? active.length + ' running' : '',
+    doneN ? doneN + ' done' : '',
+    errN ? errN + ' failed' : '',
+  ].filter(Boolean).join(' · ');
+  const fill = $('qfill');
+  fill.classList.toggle('ind', overall === null);
+  fill.style.width = overall === null ? '' : Math.round(overall * 100) + '%';
+  $('qlist').textContent = '';
+  shown.slice(0, 6).forEach(j => $('qlist').appendChild(jobRow(j)));
+  $('qclear').hidden = !(doneN || errN);
+}
+
+async function pollQueue() {
+  try {
+    const res = await fetch('/jobs', {cache: 'no-store'});
+    if (!res.ok) return;
+    renderQueue(((await res.json()) || {}).jobs || []);
+  } catch {}
+}
+setInterval(pollQueue, 1000);
+pollQueue();
+$('qclear').addEventListener('click', () => {
+  lastJobs.filter(j => ended(j.status)).forEach(j => hiddenDone.add(j.id));
+  renderQueue(lastJobs);
+});
 
 const MODE_BUTTONS = {video: 'mVideo', audio: 'mAudio', image: 'mImage', files: 'mFile', everything: 'mAll'};
 function setMode(m) {
@@ -1116,6 +1242,7 @@ def write_skipped(folder: str, errors: list, titles: dict):
     header = f"Downloaded {done} of {done + len(lines)} songs; skipped {len(lines)}:\n\n"
     with open(os.path.join(folder, "skipped songs.txt"), "w", encoding="utf-8") as fh:
         fh.write(header + "\n".join(lines) + "\n")
+    return len(lines)
 
 
 def is_youtube(url: str) -> bool:
@@ -2173,7 +2300,7 @@ def reap_tabs():
         now = time.time()
         with EXT_BUSY_LOCK:
             busy = EXT_BUSY > 0 and now - EXT_BUSY_AT < 3600
-        if busy:
+        if busy or jobs_busy():
             continue
         due = False
         with TABS_LOCK:
@@ -2300,32 +2427,175 @@ def info():
     )
 
 
-def download_response(url, browser, mode, extras, cookies, done=None):
+# --- download queue: one record per download, shown in the app and extension --
+JOBS = {}
+JOBS_LOCK = threading.Lock()
+JOB_KEEP = 900        # finished jobs stay visible for 15 minutes
+JOB_ACTIVE = ("queued", "running")
+JOB_STALE = 7200      # a running job that stopped reporting is not kept alive
+JOB_QUEUE_TTL = 600   # a ticket that never started is dropped after 10 minutes
+
+
+def job_new(url, mode, source):
+    now = time.time()
+    job = {
+        "id": secrets.token_hex(5), "url": url, "mode": mode, "source": source,
+        "title": "", "item": "", "status": "queued", "progress": None,
+        "speed": None, "eta": None, "entries_done": 0, "entries_total": None,
+        "skipped": 0, "note": "", "error": "", "file": "",
+        "started": now, "updated": now, "finished": None,
+    }
+    with JOBS_LOCK:
+        for old in [k for k, j in JOBS.items()
+                    if j["finished"] and now - j["finished"] > JOB_KEEP]:
+            del JOBS[old]
+        JOBS[job["id"]] = job
+    return job
+
+
+def job_set(job, **fields):
+    if job is None:
+        return
+    with JOBS_LOCK:
+        job.update(fields)
+        job["updated"] = time.time()
+
+
+def job_done(job, file_name=""):
+    job_set(job, status="done", progress=1.0, speed=None, eta=None,
+            note="", file=file_name, finished=time.time())
+
+
+def job_fail(job, message):
+    job_set(job, status="error", error=message, speed=None, eta=None,
+            finished=time.time())
+
+
+def _as_int(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None
+
+
+def _job_progress(job):
+    """yt-dlp progress hook -> queue record (bytes, percent, song x of y)."""
+    def hook(d):
+        if job is None:
+            return
+        try:
+            info = d.get("info_dict") or {}
+            title = info.get("title") or ""
+            playlist = info.get("playlist_title") or info.get("playlist") or ""
+            idx = _as_int(info.get("playlist_index"))
+            n = _as_int(info.get("n_entries") or info.get("playlist_count"))
+            fields = {}
+            if playlist:
+                fields["title"] = playlist
+                fields["item"] = title
+            elif title:
+                fields["title"] = title
+            if n:
+                fields["entries_total"] = n
+            status = d.get("status")
+            if status == "downloading":
+                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                got = d.get("downloaded_bytes") or 0
+                frac = (got / total) if total else None
+                fields.update(status="running", speed=d.get("speed"), eta=d.get("eta"))
+                if idx and n:
+                    fields.update(entries_done=idx - 1,
+                                  progress=min(1.0, (idx - 1 + (frac or 0)) / n))
+                else:
+                    fields["progress"] = frac
+            elif status == "finished":
+                fields.update(status="running", speed=None, eta=None)
+                if idx and n:
+                    fields.update(entries_done=idx, progress=min(1.0, idx / n))
+            if fields:
+                job_set(job, **fields)
+        except Exception:
+            pass
+    return hook
+
+
+def _job_pp(job):
+    def hook(d):
+        if job is None:
+            return
+        try:
+            name = (d.get("postprocessor") or "").lower()
+            if d.get("status") == "started" and name:
+                job_set(job, note="Converting…" if "ffmpeg" in name else "Finishing…")
+            elif d.get("status") == "finished":
+                job_set(job, note="")
+        except Exception:
+            pass
+    return hook
+
+
+def _job_expire_queued(now):
+    for j in JOBS.values():
+        if j["status"] == "queued" and now - j["started"] > JOB_QUEUE_TTL:
+            j.update(status="error", error="Never started", finished=now, updated=now)
+
+
+def jobs_public():
+    now = time.time()
+    with JOBS_LOCK:
+        _job_expire_queued(now)
+        for k in [k for k, j in JOBS.items()
+                  if j["finished"] and now - j["finished"] > JOB_KEEP]:
+            del JOBS[k]
+        items = [dict(j) for j in JOBS.values()]
+    items.sort(key=lambda j: (j["status"] not in JOB_ACTIVE,
+                              j["started"] if j["status"] in JOB_ACTIVE else -j["started"]))
+    return items
+
+
+def jobs_busy():
+    now = time.time()
+    with JOBS_LOCK:
+        _job_expire_queued(now)
+        return any(j["status"] in JOB_ACTIVE and now - j["updated"] < JOB_STALE
+                   for j in JOBS.values())
+
+
+def download_response(url, browser, mode, extras, cookies, done=None, job=None):
     tmp = tempfile.mkdtemp(prefix="aim_with_purpose_")
     handed_off = False
     failure = None
     what = what_for(url)
+    job_set(job, status="running", error="", finished=None, note="Reading…")
     try:
         user = instagram_username(url)
         if user:
             # A profile link means "give me this account's picture".
+            job_set(job, note="Profile picture")
             try:
                 pic = instagram_pic_url(user, cookies)
             except ProfileError as e:
+                job_fail(job, str(e))
                 return jsonify(error=str(e)), 400
             got = fetch_image(pic, 15_000_000)
             if not got:
+                job_fail(job, "Couldn't download that profile picture")
                 return jsonify(error="Couldn't download that profile picture"), 400
             raw, ctype = got
             ext = {"image/png": "png", "image/webp": "webp"}.get(ctype, "jpg")
             with open(os.path.join(tmp, f"{user}.{ext}"), "wb") as fh:
                 fh.write(raw)
         elif is_media_url(url):
+            job_set(job, note="Saving file")
             try:
                 save_media(url, cookies, tmp)
             except DocError as e:
                 failure = e
         elif mode == "files" or ((is_doc_url(url) or is_scribd(url)) and mode != "everything"):
+            job_set(job, note="Collecting files")
             doc_error = collect_documents(url, cookies, tmp)
             if doc_error:
                 failure = DocError(doc_error)
@@ -2387,6 +2657,9 @@ def download_response(url, browser, mode, extras, cookies, done=None):
                         opts["logger"] = _YtdlErrors(skip)
                     elif ignore:
                         opts["ignoreerrors"] = True
+                    if job is not None:
+                        opts["progress_hooks"] = [_job_progress(job)]
+                        opts["postprocessor_hooks"] = [_job_pp(job)]
                     with YoutubeDL(opts) as ydl:
                         ydl.download([url])
 
@@ -2407,12 +2680,14 @@ def download_response(url, browser, mode, extras, cookies, done=None):
             skipped = [] if whole else None
 
             try:
+                job_set(job, note="Downloading…")
                 if mode == "image":
                     meta = extract_any()
                     info = first_info(meta)
                     if "image" in page_kinds(meta):
                         run_any(IMAGE_FORMAT, text=extras["text"], ignore=True)
                     elif not fetch_cover(info):
+                        job_fail(job, "No pictures on this page")
                         return jsonify(error="No pictures on this page"), 400
                 elif mode == "everything":
                     meta = extract_any()
@@ -2448,7 +2723,8 @@ def download_response(url, browser, mode, extras, cookies, done=None):
                     failure = DocError(doc_error)
             if whole and skipped:
                 if _finished(tmp):
-                    write_skipped(tmp, skipped, playlist_titles(url, browser, cookies))
+                    job_set(job, skipped=write_skipped(
+                        tmp, skipped, playlist_titles(url, browser, cookies)))
                 elif failure is None:
                     failure = DocError(
                         "Every song in that playlist was skipped — private, removed, or region-locked")
@@ -2458,10 +2734,11 @@ def download_response(url, browser, mode, extras, cookies, done=None):
             if os.path.isfile(os.path.join(tmp, f)) and not f.endswith((".part", ".ytdl"))
         )
         if not files:
-            if failure is not None:
-                return jsonify(error=friendly(failure, what, mode)), 400
-            return jsonify(error="Nothing found"), 404
+            msg = friendly(failure, what, mode) if failure is not None else "Nothing found"
+            job_fail(job, msg)
+            return jsonify(error=msg), 400 if failure is not None else 404
 
+        job_set(job, note="Packaging…", progress=1.0)
         if len(files) == 1:
             path = os.path.join(tmp, files[0])
             name, mimetype = files[0], None
@@ -2477,7 +2754,9 @@ def download_response(url, browser, mode, extras, cookies, done=None):
             close = getattr(response.response, "close", None)
             if close:
                 close()
+            job_fail(job, "Could not send the file")
             return response
+        job_done(job, name)
 
         body = response.response
 
@@ -2507,7 +2786,13 @@ def download():
     url, browser, mode, extras, cookies, error = read_request()
     if error:
         return jsonify(error=error), 400
-    return download_response(url, browser, mode, extras, cookies)
+    job = job_new(url, mode, "web")
+    return download_response(url, browser, mode, extras, cookies, job=job)
+
+
+@app.get("/jobs")
+def jobs():
+    return jsonify(jobs=jobs_public())
 
 
 EXT_TTL = 300
@@ -2629,6 +2914,7 @@ def ext_ticket():
 
     _ext_prune()
     token = secrets.token_urlsafe(24)
+    job = job_new(url, mode, "ext")
     with EXT_LOCK:
         EXT_JOBS[token] = {
             "url": url,
@@ -2636,6 +2922,7 @@ def ext_ticket():
             "mode": mode,
             "extras": extras,
             "cookies": cookies,
+            "job": job,
             "at": time.time(),
         }
     return jsonify(token=token, url=request.host_url.rstrip("/") + f"/ext/file/{token}")
@@ -2670,7 +2957,8 @@ def ext_file(token):
             EXT_BUSY = max(0, EXT_BUSY - 1)
 
     return download_response(
-        job["url"], job["browser"], job["mode"], job["extras"], job["cookies"], done=release,
+        job["url"], job["browser"], job["mode"], job["extras"], job["cookies"],
+        done=release, job=job.get("job"),
     )
 
 
@@ -2806,11 +3094,43 @@ def launch_app():
     )
 
 
+LAUNCH_MARK = os.path.join(tempfile.gettempdir(), "aim-with-purpose-launch")
+LAUNCH_GRACE = 8  # a launch this recent is probably still starting
+
+
+def _claim_launch():
+    """One launch at a time: repeated Run clicks must not pile up processes."""
+    for _ in range(2):
+        try:
+            fd = os.open(LAUNCH_MARK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                if time.time() - os.path.getmtime(LAUNCH_MARK) < LAUNCH_GRACE:
+                    return False
+                os.unlink(LAUNCH_MARK)
+            except OSError:
+                return False
+            continue
+        except OSError:
+            return True  # can't mark it; better to try starting than not
+        try:
+            os.write(fd, str(int(time.time())).encode())
+        finally:
+            os.close(fd)
+        return True
+    return False
+
+
 def native_host(url):
     """Chrome/Edge native messaging host: start the app, then reply."""
     _native_read()
-    running = already_running(url)
-    if not running:
+    running = False
+    for _ in range(3):  # a busy app can answer /health slowly; ask twice before launching
+        running = already_running(url)
+        if running:
+            break
+        time.sleep(0.4)
+    if not running and _claim_launch():
         launch_app()
     _native_write({"ok": True, "running": running})
 

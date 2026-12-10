@@ -58,6 +58,23 @@
   #msg[data-kind="good"] { color: #86efac; }
   #msg[data-kind="bad"] { color: #ff9a9a; }
   #hint { margin: 8px 2px 0; font-size: 11px; color: #6f6f79; }
+  #queue { margin-top: 12px; padding: 10px 11px; border-radius: 12px; background: #121216; border: 1px solid #26262c; }
+  .qhead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .qhead b { font-size: 12px; font-weight: 600; color: #d6d6de; }
+  .qhead span { font-size: 10.5px; color: #8d8d98; }
+  .track { height: 5px; margin-top: 7px; border-radius: 99px; overflow: hidden; background: #1e1e24; }
+  .fill { height: 100%; width: 0; border-radius: inherit; background: linear-gradient(180deg, #b9adff, #7b67ff); transition: width .3s ease; }
+  .fill.ind { width: 34%; animation: slide 1.2s ease-in-out infinite; }
+  @keyframes slide { from { margin-left: -34%; } to { margin-left: 100%; } }
+  #qlist { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; max-height: 150px; overflow-y: auto; }
+  .qitem { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; }
+  .qitem .qt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: #e4e4ea; }
+  .qitem .qm { font-size: 10.5px; color: #8d8d98; white-space: nowrap; }
+  .qitem .qbar { grid-column: 1 / -1; height: 3px; border-radius: 99px; overflow: hidden; background: #1e1e24; }
+  .qitem .qbar i { display: block; height: 100%; width: 0; border-radius: inherit; background: #8b7bff; }
+  .qitem[data-status="done"] .qbar i { background: #4ade80; }
+  .qitem[data-status="error"] .qbar i { background: #f87171; }
+  .qitem[data-status="error"] .qm { color: #ff9a9a; }
 </style>
 </head>
 <body>
@@ -85,6 +102,12 @@
   <button id="go" disabled>Download this page</button>
   <button id="run" hidden>Run Aim with Purpose</button>
   <p id="msg"></p>
+
+  <section id="queue" hidden aria-label="Downloads">
+    <div class="qhead"><b>Downloads</b><span id="qcount"></span></div>
+    <div class="track"><div id="qfill" class="fill"></div></div>
+    <ul id="qlist"></ul>
+  </section>
   <p id="hint">Keep the Aim with Purpose tab open until the download starts.</p>
 
   <script src="popup.js"></script>

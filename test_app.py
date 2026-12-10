@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
 import urllib.error
 import zipfile
@@ -184,6 +185,8 @@ class AppTests(unittest.TestCase):
         with app.EXT_BUSY_LOCK:
             app.EXT_BUSY = 0
             app.EXT_BUSY_AT = 0.0
+        with app.JOBS_LOCK:
+            app.JOBS.clear()
         app.STOP_AT = None
         app.TABS_SEEN = False
 
@@ -531,6 +534,61 @@ class AppTests(unittest.TestCase):
                 "/ext/check", json={"url": "https://music.youtube.com/playlist?list=PLabc", "mode": "audio"}
             )
         self.assertEqual(r.status_code, 404)
+
+    def test_progress_hook_tracks_playlist_position(self):
+        job = app.job_new("https://music.youtube.com/playlist?list=PLabc", "audio", "web")
+        hook = app._job_progress(job)
+        hook({"status": "downloading", "downloaded_bytes": 50, "total_bytes": 100,
+              "speed": 2048, "eta": 12,
+              "info_dict": {"title": "Track", "playlist_title": "List",
+                            "playlist_index": 2, "n_entries": 4}})
+        item = app.jobs_public()[0]
+        self.assertEqual(item["status"], "running")
+        self.assertEqual(item["title"], "List")
+        self.assertEqual(item["item"], "Track")
+        self.assertEqual(item["entries_total"], 4)
+        self.assertEqual(item["entries_done"], 1)
+        self.assertAlmostEqual(item["progress"], (1 + 0.5) / 4)
+        hook({"status": "finished", "info_dict": {"title": "Track", "playlist_title": "List",
+                                                  "playlist_index": 2, "n_entries": 4}})
+        self.assertEqual(app.jobs_public()[0]["progress"], 0.5)
+
+    def test_jobs_endpoint_reports_finished_download(self):
+        FakeYDL.files = ["m4a"]
+        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            r = self.client.post(
+                "/download", json={"url": "https://music.youtube.com/watch?v=abc", "mode": "audio"}
+            )
+            r.get_data()
+            r.close()
+        jobs = self.client.get("/jobs").get_json()["jobs"]
+        self.assertEqual(len(jobs), 1)
+        job = jobs[0]
+        self.assertEqual(job["status"], "done")
+        self.assertEqual(job["progress"], 1.0)
+        self.assertEqual(job["source"], "web")
+        self.assertEqual(job["mode"], "audio")
+        self.assertEqual(job["file"], "Singer - x.m4a")
+
+    def test_jobs_endpoint_reports_failure(self):
+        with mock.patch.object(app, "YoutubeDL", FailYDL):
+            r = self.client.post("/download", json={"url": "https://x.com/a", "mode": "video"})
+            self.assertEqual(r.status_code, 400)
+        job = self.client.get("/jobs").get_json()["jobs"][0]
+        self.assertEqual(job["status"], "error")
+        self.assertTrue(job["error"])
+
+    def test_jobs_busy_keeps_server_alive(self):
+        self.assertFalse(app.jobs_busy())
+        job = app.job_new("https://x.com/a", "video", "ext")
+        self.assertTrue(app.jobs_busy())
+        app.job_done(job)
+        self.assertFalse(app.jobs_busy())
+        stale = app.job_new("https://x.com/b", "video", "ext")
+        with app.JOBS_LOCK:
+            stale["started"] = time.time() - app.JOB_QUEUE_TTL - 1
+        self.assertFalse(app.jobs_busy())
+        self.assertIn("error", {j["status"] for j in app.jobs_public()})
 
     def test_song_names_strip_topic_suffix(self):
         tmp = tempfile.mkdtemp()
