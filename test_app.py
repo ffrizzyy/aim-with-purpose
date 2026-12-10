@@ -431,6 +431,7 @@ class AppTests(unittest.TestCase):
         opts = LAST["ydl"].opts
         self.assertEqual(opts["format"], app.AUDIO_FORMAT)
         self.assertTrue(opts["outtmpl"].endswith("%(artist,uploader)s - %(title)s.%(ext)s"))
+        self.assertEqual(opts["socket_timeout"], 30)
         self.assertNotIn("merge_output_format", opts)
         self.assertNotIn("postprocessors", opts)
 
@@ -594,6 +595,28 @@ class AppTests(unittest.TestCase):
             stale["started"] = time.time() - app.JOB_QUEUE_TTL - 1
         self.assertFalse(app.jobs_busy())
         self.assertIn("error", {j["status"] for j in app.jobs_public()})
+
+    def test_stalled_job_is_marked_error(self):
+        job = app.job_new("https://x.com/a", "video", "ext")
+        with app.JOBS_LOCK:
+            job.update(status="running", note="Downloading…",
+                       updated=time.time() - app.JOB_STALL - 5)
+        self.assertFalse(app.jobs_busy())
+        listed = self.client.get("/jobs").get_json()["jobs"]
+        self.assertEqual(len(listed), 1)
+        self.assertEqual(listed[0]["status"], "error")
+        self.assertIn("stalled", listed[0]["error"])
+        self.assertEqual(listed[0]["note"], "")
+
+    def test_progress_hook_does_not_revive_failed_job(self):
+        job = app.job_new("https://x.com/a", "video", "ext")
+        app.job_fail(job, "Download stalled — no progress for 15 minutes")
+        app._job_progress(job)({
+            "status": "downloading", "downloaded_bytes": 1, "total_bytes": 2,
+            "info_dict": {"title": "x"},
+        })
+        app._job_pp(job)({"status": "started", "postprocessor": "FFmpegExtractAudio"})
+        self.assertEqual(job["status"], "error")
 
     def test_song_names_strip_topic_suffix(self):
         tmp = tempfile.mkdtemp()

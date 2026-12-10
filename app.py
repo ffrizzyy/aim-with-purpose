@@ -2440,6 +2440,7 @@ JOB_KEEP = 900        # finished jobs stay visible for 15 minutes
 JOB_ACTIVE = ("queued", "running")
 JOB_STALE = 7200      # a running job that stopped reporting is not kept alive
 JOB_QUEUE_TTL = 600   # a ticket that never started is dropped after 10 minutes
+JOB_STALL = 900       # a running job with no progress for 15 minutes is marked failed
 
 
 def job_new(url, mode, source):
@@ -2490,7 +2491,7 @@ def _as_int(value):
 def _job_progress(job):
     """yt-dlp progress hook -> queue record (bytes, percent, song x of y)."""
     def hook(d):
-        if job is None:
+        if job is None or job.get("status") == "error":
             return
         try:
             info = d.get("info_dict") or {}
@@ -2530,7 +2531,7 @@ def _job_progress(job):
 
 def _job_pp(job):
     def hook(d):
-        if job is None:
+        if job is None or job.get("status") == "error":
             return
         try:
             name = (d.get("postprocessor") or "").lower()
@@ -2549,10 +2550,20 @@ def _job_expire_queued(now):
             j.update(status="error", error="Never started", finished=now, updated=now)
 
 
+def _job_stall(now):
+    # A dead connection can leave a worker thread hung with no progress hook
+    # ever firing; without this the row says "Downloading…" forever.
+    for j in JOBS.values():
+        if j["status"] == "running" and now - j["updated"] > JOB_STALL:
+            j.update(status="error", note="", speed=None, eta=None, finished=now, updated=now,
+                     error=f"Download stalled — no progress for {JOB_STALL // 60} minutes")
+
+
 def jobs_public():
     now = time.time()
     with JOBS_LOCK:
         _job_expire_queued(now)
+        _job_stall(now)
         for k in [k for k, j in JOBS.items()
                   if j["finished"] and now - j["finished"] > JOB_KEEP]:
             del JOBS[k]
@@ -2566,6 +2577,7 @@ def jobs_busy():
     now = time.time()
     with JOBS_LOCK:
         _job_expire_queued(now)
+        _job_stall(now)
         return any(j["status"] in JOB_ACTIVE and now - j["updated"] < JOB_STALE
                    for j in JOBS.values())
 
@@ -2646,6 +2658,8 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
                             else "%(id)s.%(ext)s",
                         ),
                         "format": fmt,
+                        # A dead connection otherwise hangs this job forever.
+                        "socket_timeout": 30,
                     }
                     if is_youtube_playlist(url):
                         opts["playlistend"] = None  # an explicit playlist means every song
