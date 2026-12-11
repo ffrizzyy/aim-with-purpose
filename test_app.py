@@ -814,6 +814,23 @@ class AppTests(unittest.TestCase):
         self.assertEqual(job["status"], "cancelled")
         self.assertEqual(app.WORKERS, {})
 
+    def test_cancel_during_playlist_probe_returns_409(self):
+        job = app.job_new("https://music.youtube.com/playlist?list=PLabc", "audio", "web")
+
+        class ProbeCancelYDL(FakeYDL):
+            def extract_info(self, url, download=False):
+                app.job_set(job, cancel=True)
+                self.opts["match_filter"]({"id": "x"})
+
+        with mock.patch.object(app, "YoutubeDL", ProbeCancelYDL):
+            with app.app.test_request_context():
+                r = app.download_response(
+                    "https://music.youtube.com/playlist?list=PLabc", "", "audio",
+                    {"cover": False, "subs": False, "text": False}, "", job=job)
+        _body, status = r
+        self.assertEqual(status, 409)
+        self.assertEqual(job["status"], "cancelled")
+
     def test_cancel_mid_download_returns_409(self):
         job = app.job_new("https://youtu.be/abcdefghijk", "video", "web")
 

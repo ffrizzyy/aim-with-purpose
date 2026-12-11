@@ -1215,7 +1215,7 @@ class _YtdlErrors:
         self.sink.append(str(msg))
 
 
-def playlist_probe(url: str, browser: str, cookies: str):
+def playlist_probe(url: str, browser: str, cookies: str, job=None):
     """Flat-check a playlist before downloading it: (songs, problem, title).
 
     A private, deleted or empty playlist is caught here in seconds, so the
@@ -1225,12 +1225,16 @@ def playlist_probe(url: str, browser: str, cookies: str):
         with cookie_file(c) as cookiefile:
             opts = {**base_opts(b, cookiefile), "skip_download": True,
                     "extract_flat": "in_playlist", "playlistend": None, "socket_timeout": 20}
+            if job is not None:
+                opts["match_filter"] = _cancel_filter(job)
             with YoutubeDL(opts) as ydl:
                 return ydl.extract_info(url, download=False)
 
     try:
         meta = probe(browser, cookies)
     except Exception as e:
+        if _is_cancelled(job):
+            raise JobCancelled()
         if is_youtube(url) and (cookies or browser):
             try:
                 meta = probe("", "")
@@ -1251,9 +1255,9 @@ def playlist_probe(url: str, browser: str, cookies: str):
     return songs, None, title
 
 
-def playlist_titles(url: str, browser: str, cookies: str) -> dict:
+def playlist_titles(url: str, browser: str, cookies: str, job=None) -> dict:
     """Cheap flat listing of a playlist: video id -> title, uploader, duration."""
-    songs, _problem, _title = playlist_probe(url, browser, cookies)
+    songs, _problem, _title = playlist_probe(url, browser, cookies, job)
     return songs
 
 
@@ -2629,6 +2633,15 @@ def _abort_ytdl():
     return DownloadCancelled("Cancelled")
 
 
+def _cancel_filter(job):
+    """match_filter that aborts a flat playlist listing on cancel."""
+    def match(*_args, **_kwargs):
+        if _is_cancelled(job):
+            raise _abort_ytdl()
+        return None
+    return match
+
+
 def _as_int(value):
     if isinstance(value, bool):
         return None
@@ -3047,7 +3060,7 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
                         run_any(AUDIO_FORMAT, ignore=True, skip=skipped)
                 elif mode == "audio":
                     if whole:
-                        details, problem, playlist_title = playlist_probe(url, browser, cookies)
+                        details, problem, playlist_title = playlist_probe(url, browser, cookies, job)
                         if problem:
                             job_fail(job, problem)
                             return jsonify(error=problem), 400
@@ -3064,7 +3077,7 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
                             failure = failure or e
                     if whole and skipped:
                         if details is None:
-                            details = playlist_titles(url, browser, cookies)
+                            details = playlist_titles(url, browser, cookies, job)
                         skipped = retry_skips(skipped)
                         if skipped and details:
                             skipped, replaced = alternate_skips(skipped, details)
@@ -3072,7 +3085,7 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
                         tidy_song_names(tmp)
                 else:
                     if whole:
-                        _probe, problem, playlist_title = playlist_probe(url, browser, cookies)
+                        _probe, problem, playlist_title = playlist_probe(url, browser, cookies, job)
                         if problem:
                             job_fail(job, problem)
                             return jsonify(error=problem), 400
@@ -3089,7 +3102,8 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
                     failure = DocError(doc_error)
             if whole and (skipped or replaced):
                 if _finished(tmp):
-                    titles = details if details is not None else playlist_titles(url, browser, cookies)
+                    titles = (details if details is not None
+                              else playlist_titles(url, browser, cookies, job))
                     job_set(job, skipped=write_skipped(tmp, skipped, titles, replaced))
                 elif failure is None:
                     failure = DocError(
