@@ -609,6 +609,120 @@ class AppTests(unittest.TestCase):
         self.assertIn("no visible songs", r.get_json()["error"])
         self.assertFalse([o for o in LAST["passes"] if "format" in o])
 
+    def test_playlist_bot_check_aborts_the_whole_playlist(self):
+        class BotYDL(FakeYDL):
+            def download(self, urls):
+                # Exactly what yt-dlp does on a stale YouTube session: the
+                # error goes through the logger, then the next entry starts.
+                self.opts["logger"].error(
+                    "ERROR: [youtube] abc12345678: Sign in to confirm you're not a bot. "
+                    "Use --cookies-from-browser or --cookies for the authentication")
+
+        started = time.time()
+        with mock.patch.object(app, "YoutubeDL", BotYDL):
+            r = self.client.post(
+                "/download",
+                json={"url": "https://music.youtube.com/playlist?list=PLabc", "mode": "audio",
+                      "cookies": "Cookie: SID=abc"},
+            )
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.get_json()["error"], app.PLAYLIST_LOGIN_MSG)
+        self.assertLess(time.time() - started, 5)
+        # One playlist pass only: no retry pass, no re-upload searches.
+        self.assertEqual(len([o for o in LAST["passes"] if "format" in o]), 1)
+        self.assertFalse([o for o in LAST["passes"] if o.get("sleep_interval")])
+        job = self.client.get("/jobs").get_json()["jobs"][0]
+        self.assertEqual(job["status"], "error")
+        self.assertEqual(job["error"], app.PLAYLIST_LOGIN_MSG)
+
+    def test_locked_playlist_fails_fast_without_retries(self):
+        class LockedYDL(FakeYDL):
+            def download(self, urls):
+                self.opts["logger"].error(
+                    "ERROR: [youtube] rawsong0001: Private video. Sign in if you've been granted access")
+
+        with mock.patch.object(app, "YoutubeDL", LockedYDL):
+            r = self.client.post(
+                "/download",
+                json={"url": "https://music.youtube.com/playlist?list=PLabc", "mode": "audio",
+                      "cookies": "Cookie: SID=abc"},
+            )
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.get_json()["error"], app.PLAYLIST_PRIVATE_MSG)
+        # Only the cookie pass ran; the anonymous fallback, retry pass and
+        # alternate-upload searches are all pointless here.
+        self.assertEqual(len([o for o in LAST["passes"] if "format" in o]), 1)
+        self.assertFalse([o for o in LAST["passes"] if o.get("sleep_interval")])
+
+    def test_playlist_fatal_messages(self):
+        self.assertEqual(app._playlist_fatal("Sign in to confirm you\u2019re not a bot"),
+                         app.PLAYLIST_LOGIN_MSG)
+        self.assertEqual(app._playlist_fatal("ERROR: This playlist is private."),
+                         app.PLAYLIST_PRIVATE_MSG)
+        self.assertEqual(app._playlist_fatal("ERROR: [youtube] abc12345678: Video unavailable"), "")
+        from yt_dlp.utils import DownloadCancelled
+        err = app._playlist_auth_error("locked")
+        self.assertIsInstance(err, app.PlaylistAuthError)
+        self.assertIsInstance(err, DownloadCancelled)
+
+    def test_locked_out_reasons(self):
+        self.assertTrue(app._locked_out([
+            "ERROR: [youtube] rawsong0001: Private video. Sign in if you've been granted access",
+            "ERROR: [youtube] rawsong0002: Sign in to confirm your age",
+        ]))
+        self.assertFalse(app._locked_out([
+            "ERROR: [youtube] rawsong0001: Video unavailable",
+        ]))
+        self.assertFalse(app._locked_out([]))
+
+    def test_logger_attributes_idless_errors_to_current_entry(self):
+        sink = []
+        log = app._YtdlErrors(sink)
+        log.debug("[youtube] abc12345678: Downloading webpage")
+        log.error("ERROR: unable to download video data: HTTP Error 403: Forbidden")
+        self.assertEqual(sink, ["ERROR: [youtube] abc12345678: unable to download "
+                                "video data: HTTP Error 403: Forbidden"])
+        vid, reason = app.parse_skips(sink)[0]
+        self.assertEqual(vid, "abc12345678")
+        self.assertIn("403", reason)
+
+    def test_ytdlp_logger_fatal_aborts_playlist(self):
+        from yt_dlp import YoutubeDL
+        from yt_dlp.extractor.common import InfoExtractor
+        from yt_dlp.utils import ExtractorError
+
+        class BoomIE(InfoExtractor):
+            _VALID_URL = r"boom:(?P<id>\w+)"
+
+            def _real_extract(self, url):
+                if self._match_id(url) == "fatal":
+                    raise ExtractorError("Sign in to confirm you're not a bot", expected=True)
+                raise ExtractorError("Video unavailable", expected=True)
+
+        def run(urls):
+            sink = []
+            ie = BoomIE()
+            with mock.patch.object(YoutubeDL, "get_info_extractor", lambda self, key: ie):
+                with YoutubeDL({"quiet": True, "no_warnings": True, "ignoreerrors": True,
+                                "logger": app._YtdlErrors(sink)}) as ydl:
+                    ie.set_downloader(ydl)
+                    try:
+                        ydl.download(urls)
+                        return None, sink
+                    except Exception as e:
+                        return e, sink
+
+        # The real library re-raises our logger error through ignoreerrors,
+        # so a bot check ends the playlist instead of grinding every song.
+        err, sink = run(["boom:fatal", "boom:two", "boom:three"])
+        self.assertIsInstance(err, app.PlaylistAuthError)
+        self.assertEqual(len(sink), 1)
+
+        # Ordinary dead entries still skip and let the rest continue.
+        err, sink = run(["boom:one", "boom:two", "boom:three"])
+        self.assertIsNone(err)
+        self.assertEqual(len(sink), 3)
+
     def test_skip_report_names_song_with_link(self):
         class TitledYDL(FakeYDL):
             files = ["m4a"]

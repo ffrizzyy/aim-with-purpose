@@ -1086,12 +1086,29 @@ def is_public_host(host: str) -> bool:
 COOKIE_MAX = 2_000_000  # ~2 MB is far beyond any real cookies.txt
 
 
+JS_RUNTIMES = None
+
+
+def js_runtimes() -> dict:
+    """Runtimes yt-dlp may use to solve YouTube's player JavaScript."""
+    global JS_RUNTIMES
+    if JS_RUNTIMES is None:
+        found = {"deno": {}}
+        for name in ("node", "bun", "quickjs"):
+            path = shutil.which(name)
+            if path:
+                found[name] = {"path": path}
+        JS_RUNTIMES = found
+    return JS_RUNTIMES
+
+
 def base_opts(browser: str, cookiefile: str | None = None) -> dict:
     opts = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,   # a video inside a playlist link -> just that video
         "playlistend": 20,    # cap for real playlists / carousels
+        "js_runtimes": js_runtimes(),
     }
     if cookiefile:
         opts["cookiefile"] = cookiefile
@@ -1192,6 +1209,48 @@ def tidy_song_names(folder: str):
                 pass
 
 
+class PlaylistAuthError(Exception):
+    """A playlist-wide login problem, not one dead entry."""
+
+
+_PLAYLIST_AUTH_CLS = None
+
+PLAYLIST_LOGIN_MSG = ("That playlist needs a fresh YouTube login — sign in to the "
+                      "account that can open it, or import cookies.txt from it")
+PLAYLIST_PRIVATE_MSG = ("That playlist is private — sign in to the account that "
+                        "can open it, or import cookies.txt from it")
+PLAYLIST_EMPTY_MSG = ("None of that playlist's songs are available — they are private "
+                      "or removed. Sign in to the account that can open it, or import cookies.txt")
+
+
+def _playlist_auth_error(message: str) -> Exception:
+    """Build an error that yt-dlp re-raises through ignoreerrors.
+
+    Any other exception raised from the logger would be swallowed as one
+    skipped entry, so the playlist would keep grinding through every song.
+    """
+    global _PLAYLIST_AUTH_CLS
+    if _PLAYLIST_AUTH_CLS is None:
+        from yt_dlp.utils import DownloadCancelled
+        _PLAYLIST_AUTH_CLS = type("PlaylistAuthCancelled", (DownloadCancelled, PlaylistAuthError), {})
+    return _PLAYLIST_AUTH_CLS(message)
+
+
+def _playlist_fatal(msg: str) -> str:
+    """User-facing message when this error means the whole playlist is locked."""
+    low = str(msg).lower().replace("\u2019", "'")
+    if "not a bot" in low or "captcha" in low:
+        return PLAYLIST_LOGIN_MSG
+    if any(k in low for k in ("playlist is private", "playlist does not exist",
+                              "requires authentication")):
+        return PLAYLIST_PRIVATE_MSG
+    return ""
+
+
+_DEBUG_ID = re.compile(r"^\[[^\]]+\]\s+([0-9A-Za-z_-]{11}):\s")
+_ERROR_HAS_ID = re.compile(r"\[[^\]]*\]\s*[0-9A-Za-z_-]{6,}:")
+
+
 class _YtdlErrors:
     """Collects yt-dlp error lines instead of printing them.
 
@@ -1201,9 +1260,14 @@ class _YtdlErrors:
 
     def __init__(self, sink: list):
         self.sink = sink
+        self.entry_id = ""
 
     def debug(self, msg):
-        pass
+        # Screen output names the song being handled; remember it so an
+        # error line without a video id can still be retried by id.
+        match = _DEBUG_ID.match(str(msg))
+        if match:
+            self.entry_id = match.group(1)
 
     def info(self, msg):
         pass
@@ -1212,7 +1276,14 @@ class _YtdlErrors:
         pass
 
     def error(self, msg):
-        self.sink.append(str(msg))
+        text = str(msg)
+        fatal = _playlist_fatal(text)
+        if fatal:
+            self.sink.append(text)
+            raise _playlist_auth_error(fatal)
+        if self.entry_id and not _ERROR_HAS_ID.search(text):
+            text = f"ERROR: [youtube] {self.entry_id}: {re.sub(r'^ERROR:\s*', '', text)}"
+        self.sink.append(text)
 
 
 def playlist_probe(url: str, browser: str, cookies: str, job=None):
@@ -1224,7 +1295,8 @@ def playlist_probe(url: str, browser: str, cookies: str, job=None):
     def probe(b, c):
         with cookie_file(c) as cookiefile:
             opts = {**base_opts(b, cookiefile), "skip_download": True,
-                    "extract_flat": "in_playlist", "playlistend": None, "socket_timeout": 20}
+                    "extract_flat": "in_playlist", "playlistend": 50, "socket_timeout": 20,
+                    "extractor_retries": 1}
             if job is not None:
                 opts["match_filter"] = _cancel_filter(job)
             with YoutubeDL(opts) as ydl:
@@ -1252,6 +1324,9 @@ def playlist_probe(url: str, browser: str, cookies: str, job=None):
     title = (meta or {}).get("title") or ""
     if "entries" in (meta or {}) and not songs:
         return {}, "That playlist has no visible songs — it is private or empty", ""
+    placeholders = {"[private video]", "[deleted video]"}
+    if songs and all((v["title"] or "").strip().lower() in placeholders for v in songs.values()):
+        return {}, PLAYLIST_EMPTY_MSG, ""
     return songs, None, title
 
 
@@ -1277,6 +1352,19 @@ def short_reason(msg: str) -> str:
     if "removed" in low or "deleted" in low or "terminated" in low or "unavailable" in low:
         return "Unavailable"
     return re.sub(r"^ERROR:\s*", "", text)[:120]
+
+
+LOCKED_REASONS = ("Needs a login", "Private video", "Members-only video", "Age-restricted")
+
+
+def _locked_out(errors: list) -> bool:
+    """True when every skipped entry failed for a login/private reason.
+
+    No retry pass or re-upload search can fix that, so the playlist should
+    warn right away instead of grinding through every song.
+    """
+    reasons = [short_reason(reason) for _vid, reason in parse_skips(errors)]
+    return bool(reasons) and all(r in LOCKED_REASONS for r in reasons)
 
 
 def _finished(folder: str) -> bool:
@@ -2898,6 +2986,11 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None, 
                     }
                     if is_youtube_playlist(url):
                         opts["playlistend"] = None  # an explicit playlist means every song
+                        # Process entries as they arrive: a 300-song playlist
+                        # otherwise lists every song before the first download.
+                        opts["lazy_playlist"] = True
+                        # Fail each entry quickly; our own passes handle real retries.
+                        opts["extractor_retries"] = 1
                     if merge:
                         opts["merge_output_format"] = "mp4"
                     if thumbnail:
@@ -2915,6 +3008,9 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None, 
                     if job is not None:
                         opts["progress_hooks"] = [_job_progress(job)]
                         opts["postprocessor_hooks"] = [_job_pp(job)]
+                        # Without this, a cancel placed while an entry is being
+                        # extracted only takes effect after the song downloads.
+                        opts["match_filter"] = _cancel_filter(job)
                     if _is_cancelled(job):
                         raise JobCancelled()
                     with YoutubeDL(opts) as ydl:
@@ -2924,6 +3020,8 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None, 
                 first = None
                 try:
                     return run(browser, cookies, *args, **kw)
+                except PlaylistAuthError:
+                    raise  # a locked playlist won't unlock without cookies
                 except Exception as e:
                     first = e
                 if is_youtube(url) and (cookies or browser):
@@ -3060,13 +3158,16 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None, 
                         run_any(AUDIO_FORMAT, ignore=True, skip=skipped)
                 elif mode == "audio":
                     if whole:
+                        job_set(job, note="Checking the playlist…")
                         details, problem, playlist_title = playlist_probe(url, browser, cookies, job)
                         if problem:
                             job_fail(job, problem)
                             return jsonify(error=problem), 400
+                        job_set(job, note="Downloading songs…")
                     run_any(AUDIO_FORMAT, thumbnail=extras["cover"], text=extras["text"],
                             title_name=what == "song", skip=skipped)
-                    if whole and skipped and not _finished(tmp) and (cookies or browser):
+                    if (whole and skipped and not _finished(tmp) and (cookies or browser)
+                            and not _locked_out(skipped)):
                         # Every entry failed with cookies; maybe an anonymous
                         # run would have worked, as for single videos.
                         skipped.clear()
@@ -3076,19 +3177,28 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None, 
                         except Exception as e:
                             failure = failure or e
                     if whole and skipped:
-                        if details is None:
-                            details = playlist_titles(url, browser, cookies, job)
-                        skipped = retry_skips(skipped)
-                        if skipped and details:
-                            skipped, replaced = alternate_skips(skipped, details)
+                        if not _finished(tmp) and _locked_out(skipped):
+                            # Nothing downloaded and every song needs a login:
+                            # retries and re-upload searches cannot fix that.
+                            failure = PlaylistAuthError(PLAYLIST_PRIVATE_MSG)
+                        else:
+                            if details is None:
+                                details = playlist_titles(url, browser, cookies, job)
+                            skipped = retry_skips(skipped)
+                            # Re-upload searches only recover a few dead songs
+                            # in a playlist that otherwise worked.
+                            if skipped and details and _finished(tmp):
+                                skipped, replaced = alternate_skips(skipped, details)
                     if what == "song":
                         tidy_song_names(tmp)
                 else:
                     if whole:
+                        job_set(job, note="Checking the playlist…")
                         _probe, problem, playlist_title = playlist_probe(url, browser, cookies, job)
                         if problem:
                             job_fail(job, problem)
                             return jsonify(error=problem), 400
+                        job_set(job, note="Downloading videos…")
                     run_any(VIDEO_FORMAT, merge=True, thumbnail=extras["cover"],
                             subs=extras["subs"], text=extras["text"])
             except Exception as e:
@@ -3096,6 +3206,10 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None, 
             if _is_cancelled(job):
                 job_cancelled(job)
                 return jsonify(error="Cancelled"), 409
+            if isinstance(failure, PlaylistAuthError):
+                message = str(failure)
+                job_fail(job, message)
+                return jsonify(error=message), 400
             if mode == "everything":
                 doc_error = collect_documents(url, cookies, tmp)
                 if doc_error and failure is None and not os.listdir(tmp):
@@ -3289,6 +3403,7 @@ def ext_check():
             }
             if mode == "video" or is_youtube_playlist(url):
                 opts["extract_flat"] = "in_playlist"  # page-level check, no per-entry fetch
+                opts["extractor_retries"] = 1
             with YoutubeDL(opts) as ydl:
                 return ydl.extract_info(url, download=False)
 

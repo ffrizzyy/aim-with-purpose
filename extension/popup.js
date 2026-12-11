@@ -4,6 +4,7 @@ const $ = (id) => document.getElementById(id);
 
 let pageUrl = "";
 let busy = false;
+let latestJobs = [];
 
 function setStatus(state, text) {
   const el = $("status");
@@ -105,8 +106,8 @@ $("go").addEventListener("click", async () => {
   const btn = $("go");
   busy = true;
   btn.disabled = true;
-  btn.textContent = "Starting…";
-  setMessage("");
+  btn.textContent = "Preparing…";
+  setMessage("Preparing the file — progress shows below.");
   try {
     const res = await chrome.runtime.sendMessage({
       type: "grab",
@@ -178,7 +179,9 @@ function renderJobs(jobs) {
       : j.status === "done" ? "Done"
       : j.status === "error" ? "Failed"
       : j.status === "cancelled" ? "Cancelled"
-      : ([pct, rate(j.speed), j.eta != null ? eta(j.eta) : ""].filter(Boolean).join(" ") || "…");
+      : ([pct, rate(j.speed), j.eta != null ? eta(j.eta) : ""].filter(Boolean).join(" ") || j.note || "…");
+    if (j.error) m.title = j.error;
+    else if (j.note) m.title = j.note;
     const bar = document.createElement("div");
     bar.className = "qbar";
     const i = document.createElement("i");
@@ -205,11 +208,28 @@ function renderJobs(jobs) {
 async function pollJobs() {
   try {
     const res = await chrome.runtime.sendMessage({ type: "jobs" });
-    renderJobs(res && res.ok ? res.jobs || [] : []);
+    latestJobs = res && res.ok ? res.jobs || [] : [];
   } catch {
-    renderJobs([]);
+    latestJobs = [];
   }
+  renderJobs(latestJobs);
+  showPreparing();
 }
+
+/* While the button waits for the app, show what it is doing: a long
+   playlist must not look frozen. */
+function showPreparing() {
+  if (!busy) return;
+  const j = latestJobs.find((x) => x.status === "running") || latestJobs.find((x) => x.status === "queued");
+  const btn = $("go");
+  btn.textContent = "Preparing…";
+  if (!j) return;
+  const pct = typeof j.progress === "number" ? Math.round(j.progress * 100) + "%" : "";
+  const pos = j.entries_total ? `${j.entries_done || 0} of ${j.entries_total}` : "";
+  const stage = j.note || (j.status === "queued" ? "Waiting to start…" : "");
+  setMessage(["Preparing your download…", stage, pos, pct].filter(Boolean).join(" · "), "");
+}
+
 setInterval(pollJobs, 1000);
 pollJobs();
 

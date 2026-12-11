@@ -69,7 +69,7 @@
   #qlist { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; max-height: 150px; overflow-y: auto; }
   .qitem { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 2px 8px; }
   .qitem .qt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: #e4e4ea; }
-  .qitem .qm { font-size: 10.5px; color: #8d8d98; white-space: nowrap; }
+  .qitem .qm { max-width: 160px; overflow: hidden; text-overflow: ellipsis; font-size: 10.5px; color: #8d8d98; white-space: nowrap; }
   .qitem .qc { align-self: center; padding: 0; border: 0; background: none; color: #8d8d98;
                font-size: 10.5px; text-decoration: underline; cursor: pointer; }
   .qitem .qc:hover { color: #e4e4ea; }
