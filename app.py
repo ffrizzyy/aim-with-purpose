@@ -2622,6 +2622,13 @@ def _is_cancelled(job) -> bool:
     return bool(job and job.get("cancel"))
 
 
+def _abort_ytdl():
+    # yt-dlp re-raises this one through ignoreerrors, so a playlist stops at
+    # the current song instead of failing its way through every entry.
+    from yt_dlp.utils import DownloadCancelled
+    return DownloadCancelled("Cancelled")
+
+
 def _as_int(value):
     if isinstance(value, bool):
         return None
@@ -2636,7 +2643,7 @@ def _job_progress(job):
     """yt-dlp progress hook -> queue record (bytes, percent, song x of y)."""
     def hook(d):
         if _is_cancelled(job):
-            raise JobCancelled()
+            raise _abort_ytdl()
         if job is None or job.get("status") == "error":
             return
         try:
@@ -2678,7 +2685,7 @@ def _job_progress(job):
 def _job_pp(job):
     def hook(d):
         if _is_cancelled(job):
-            raise JobCancelled()
+            raise _abort_ytdl()
         if job is None or job.get("status") == "error":
             return
         try:
