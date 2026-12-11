@@ -864,6 +864,21 @@ class AppTests(unittest.TestCase):
             )
         self.assertEqual(r.status_code, 404)
 
+    def test_ext_check_playlist_failure_names_the_playlist(self):
+        class PrivateYDL(FakeYDL):
+            def extract_info(self, url, download=False):
+                raise Exception("This playlist is private, please login")
+
+        with mock.patch.object(app, "YoutubeDL", PrivateYDL):
+            r = self.client.post(
+                "/ext/check", json={"url": "https://www.youtube.com/playlist?list=LL", "mode": "audio"}
+            )
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(
+            r.get_json()["error"],
+            "That playlist is private — sign in to the account that can open it, or import cookies.txt",
+        )
+
     def test_progress_hook_tracks_playlist_position(self):
         job = app.job_new("https://music.youtube.com/playlist?list=PLabc", "audio", "web")
         hook = app._job_progress(job)

@@ -3407,6 +3407,7 @@ def ext_check():
             with YoutubeDL(opts) as ydl:
                 return ydl.extract_info(url, download=False)
 
+    what = "playlist" if is_youtube_playlist(url) else what_for(url)
     try:
         meta = probe(browser, cookies)
     except Exception as e:
@@ -3421,9 +3422,9 @@ def ext_check():
             try:
                 meta = probe("", "")
             except Exception:
-                return jsonify(error=friendly(e, what_for(url), mode)), 400
+                return jsonify(error=friendly(e, what, mode)), 400
         else:
-            return jsonify(error=friendly(e, what_for(url), mode)), 400
+            return jsonify(error=friendly(e, what, mode)), 400
     if not meta:
         return jsonify(error="Nothing found"), 404
 
