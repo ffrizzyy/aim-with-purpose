@@ -67,14 +67,19 @@
   .fill.ind { width: 34%; animation: slide 1.2s ease-in-out infinite; }
   @keyframes slide { from { margin-left: -34%; } to { margin-left: 100%; } }
   #qlist { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; max-height: 150px; overflow-y: auto; }
-  .qitem { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; }
+  .qitem { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 2px 8px; }
   .qitem .qt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: #e4e4ea; }
   .qitem .qm { font-size: 10.5px; color: #8d8d98; white-space: nowrap; }
+  .qitem .qc { align-self: center; padding: 0; border: 0; background: none; color: #8d8d98;
+               font-size: 10.5px; text-decoration: underline; cursor: pointer; }
+  .qitem .qc:hover { color: #e4e4ea; }
+  .qitem .qc:disabled { color: #5d5d66; cursor: default; text-decoration: none; }
   .qitem .qbar { grid-column: 1 / -1; height: 3px; border-radius: 99px; overflow: hidden; background: #1e1e24; }
   .qitem .qbar i { display: block; height: 100%; width: 0; border-radius: inherit; background: #8b7bff; }
   .qitem[data-status="done"] .qbar i { background: #4ade80; }
   .qitem[data-status="error"] .qbar i { background: #f87171; }
   .qitem[data-status="error"] .qm { color: #ff9a9a; }
+  .qitem[data-status="cancelled"] .qbar i { background: #8d8d98; }
 </style>
 </head>
 <body>

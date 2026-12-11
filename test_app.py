@@ -758,6 +758,64 @@ class AppTests(unittest.TestCase):
             app.drain_kills()
         kill.assert_called_once_with(job["id"])
 
+    def test_cancel_endpoint_stops_running_job(self):
+        job = app.job_new("https://youtu.be/abcdefghijk", "video", "web")
+        app.job_set(job, status="running")
+        r = self.client.post("/cancel", json={"id": job["id"]})
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(job["cancel"])
+        self.assertEqual(job["note"], "Cancelling…")
+        self.assertIn(job["id"], app.KILL_QUEUE)
+
+    def test_cancel_queued_job_marks_it_cancelled(self):
+        job = app.job_new("https://youtu.be/abcdefghijk", "video", "ext")
+        r = self.client.post("/cancel", json={"id": job["id"]})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(job["status"], "cancelled")
+
+    def test_cancel_rejects_unknown_and_finished_jobs(self):
+        self.assertEqual(self.client.post("/cancel", json={"id": "nope"}).status_code, 404)
+        job = app.job_new("https://youtu.be/abcdefghijk", "video", "web")
+        app.job_done(job, "x.mp4")
+        self.assertEqual(self.client.post("/cancel", json={"id": job["id"]}).status_code, 409)
+
+    def test_cancelled_job_never_starts_download(self):
+        class BoomYDL(FakeYDL):
+            def download(self, urls):
+                raise AssertionError("download must not start")
+
+        job = app.job_new("https://youtu.be/abcdefghijk", "video", "web")
+        app.job_set(job, cancel=True)
+        with mock.patch.object(app, "YoutubeDL", BoomYDL):
+            with app.app.test_request_context():
+                r = app.download_response(
+                    "https://youtu.be/abcdefghijk", "", "video",
+                    {"cover": False, "subs": False, "text": False}, "", job=job)
+        _body, status = r
+        self.assertEqual(status, 409)
+        self.assertEqual(job["status"], "cancelled")
+        self.assertEqual(app.WORKERS, {})
+
+    def test_cancel_mid_download_returns_409(self):
+        job = app.job_new("https://youtu.be/abcdefghijk", "video", "web")
+
+        class CancelMidYDL(FakeYDL):
+            def download(self, urls):
+                hook = self.opts["progress_hooks"][0]
+                hook({"status": "downloading", "info_dict": {"title": "x"}})
+                app.job_set(job, cancel=True)
+                hook({"status": "downloading", "info_dict": {"title": "x"}})
+
+        with mock.patch.object(app, "YoutubeDL", CancelMidYDL):
+            with app.app.test_request_context():
+                r = app.download_response(
+                    "https://youtu.be/abcdefghijk", "", "video",
+                    {"cover": False, "subs": False, "text": False}, "", job=job)
+        _body, status = r
+        self.assertEqual(status, 409)
+        self.assertEqual(job["status"], "cancelled")
+        self.assertEqual(app.WORKERS, {})
+
     def test_kill_worker_targets_only_its_temp_folder(self):
         with app.WORKERS_LOCK:
             app.WORKERS["job42"] = r"C:\Temp\aim_with_purpose_k1"

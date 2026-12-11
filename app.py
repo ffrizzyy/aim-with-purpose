@@ -360,16 +360,21 @@ try {
   .fill.ind { width: 34%; animation: slide 1.2s ease-in-out infinite; }
   @keyframes slide { from { margin-left: -34%; } to { margin-left: 100%; } }
   .qlist { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 264px; overflow-y: auto; }
-  .qitem { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; padding: 9px 11px;
+  .qitem { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 10px; padding: 9px 11px;
            border-radius: 13px; background: var(--option); border: 1px solid var(--card-line); }
   .qitem .qtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--fg); }
   .qitem .qmeta { font-size: 11px; color: var(--fg-faint); white-space: nowrap; }
+  .qitem .qcancel { align-self: center; padding: 0; border: 0; background: none; color: var(--fg-faint);
+                    font-size: 11px; text-decoration: underline; cursor: pointer; }
+  .qitem .qcancel:hover { color: var(--fg); }
+  .qitem .qcancel:disabled { color: var(--fg-ghost); cursor: default; text-decoration: none; }
   .qitem .qtrack { grid-column: 1 / -1; height: 4px; border-radius: 99px; overflow: hidden; background: var(--inset-a); }
   .qitem .qfill { height: 100%; width: 0; border-radius: inherit; background: var(--primary-fill); transition: width .3s ease; }
   .qitem .qsub { grid-column: 1 / -1; font-size: 11px; color: var(--fg-faint); overflow: hidden;
                  text-overflow: ellipsis; white-space: nowrap; }
   .qitem[data-status="done"] .qfill { background: var(--ok); }
   .qitem[data-status="error"] .qfill { background: var(--err); }
+  .qitem[data-status="cancelled"] .qfill { background: var(--fg-faint); }
   .qitem[data-status="error"] .qmeta, .qitem[data-status="error"] .qsub { color: var(--err-fg); }
   .qclear { justify-self: start; padding: 0; border: 0; background: none; color: var(--fg-faint);
             font-size: 11px; text-decoration: underline; cursor: pointer; }
@@ -729,7 +734,7 @@ const rateText = bps => !bps ? '' :
 const etaText = s => s == null ? '' :
   s >= 60 ? Math.floor(s / 60) + 'm ' + String(Math.round(s % 60)).padStart(2, '0') + 's' : Math.round(s) + 's';
 const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
-const ended = s => s === 'done' || s === 'error';
+const ended = s => s === 'done' || s === 'error' || s === 'cancelled';
 let lastJobs = [];
 let hiddenDone = new Set();
 
@@ -747,16 +752,32 @@ function jobRow(j) {
   if (j.status === 'queued') meta.textContent = 'Queued';
   else if (j.status === 'done') meta.textContent = 'Done';
   else if (j.status === 'error') meta.textContent = 'Failed';
+  else if (j.status === 'cancelled') meta.textContent = 'Cancelled';
   else meta.textContent = [pct, rateText(j.speed), j.eta != null ? 'ETA ' + etaText(j.eta) : '']
     .filter(Boolean).join(' · ') || 'Working…';
   const track = document.createElement('div');
   track.className = 'qtrack';
   const fill = document.createElement('div');
   fill.className = 'qfill';
-  fill.style.width = j.status === 'done' || j.status === 'error' ? '100%'
+  fill.style.width = ended(j.status) ? '100%'
     : typeof j.progress === 'number' ? Math.round(j.progress * 100) + '%' : '0%';
   track.appendChild(fill);
-  li.append(title, meta, track);
+  if (j.status === 'queued' || j.status === 'running') {
+    const cancel = document.createElement('button');
+    cancel.className = 'qcancel';
+    cancel.type = 'button';
+    cancel.textContent = 'Cancel';
+    cancel.title = 'Stop this download';
+    cancel.addEventListener('click', async () => {
+      cancel.disabled = true;
+      cancel.textContent = 'Cancelling…';
+      try {
+        await fetch('/cancel', {method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({id: j.id})});
+      } catch {}
+    });
+    li.append(title, meta, cancel, track);
+  } else li.append(title, meta, track);
   const parts = [];
   if (j.item && j.item !== j.title) parts.push(j.item);
   if (j.entries_total) parts.push(j.entries_done + ' of ' + j.entries_total);
@@ -784,6 +805,7 @@ function renderQueue(jobs) {
   const active = shown.filter(j => j.status === 'queued' || j.status === 'running');
   const doneN = shown.filter(j => j.status === 'done').length;
   const errN = jobs.filter(j => j.status === 'error').length;
+  const cancelN = shown.filter(j => j.status === 'cancelled').length;
   const nums = active.map(j => j.progress).filter(p => typeof p === 'number');
   const overall = !active.length ? 1
     : nums.length === active.length ? nums.reduce((a, b) => a + b, 0) / active.length : null;
@@ -791,13 +813,14 @@ function renderQueue(jobs) {
     active.length ? active.length + ' running' : '',
     doneN ? doneN + ' done' : '',
     errN ? errN + ' failed' : '',
+    cancelN ? cancelN + ' cancelled' : '',
   ].filter(Boolean).join(' · ');
   const fill = $('qfill');
   fill.classList.toggle('ind', overall === null);
   fill.style.width = overall === null ? '' : Math.round(overall * 100) + '%';
   $('qlist').textContent = '';
   shown.slice(0, 6).forEach(j => $('qlist').appendChild(jobRow(j)));
-  $('qclear').hidden = !(doneN || errN);
+  $('qclear').hidden = !(doneN || errN || cancelN);
 }
 
 async function pollQueue() {
@@ -2556,7 +2579,7 @@ def job_new(url, mode, source):
         "id": secrets.token_hex(5), "url": url, "mode": mode, "source": source,
         "title": "", "item": "", "status": "queued", "progress": None,
         "speed": None, "eta": None, "entries_done": 0, "entries_total": None,
-        "skipped": 0, "note": "", "error": "", "file": "",
+        "skipped": 0, "note": "", "error": "", "file": "", "cancel": False,
         "started": now, "updated": now, "finished": None,
     }
     with JOBS_LOCK:
@@ -2585,6 +2608,19 @@ def job_fail(job, message):
             finished=time.time())
 
 
+def job_cancelled(job):
+    job_set(job, status="cancelled", error="Cancelled", note="", speed=None, eta=None,
+            finished=time.time())
+
+
+class JobCancelled(Exception):
+    """Raised from progress hooks so yt-dlp aborts the running download."""
+
+
+def _is_cancelled(job) -> bool:
+    return bool(job and job.get("cancel"))
+
+
 def _as_int(value):
     if isinstance(value, bool):
         return None
@@ -2598,6 +2634,8 @@ def _as_int(value):
 def _job_progress(job):
     """yt-dlp progress hook -> queue record (bytes, percent, song x of y)."""
     def hook(d):
+        if _is_cancelled(job):
+            raise JobCancelled()
         if job is None or job.get("status") == "error":
             return
         try:
@@ -2638,6 +2676,8 @@ def _job_progress(job):
 
 def _job_pp(job):
     def hook(d):
+        if _is_cancelled(job):
+            raise JobCancelled()
         if job is None or job.get("status") == "error":
             return
         try:
@@ -2743,6 +2783,12 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
     handed_off = False
     failure = None
     what = what_for(url)
+    if _is_cancelled(job):
+        job_cancelled(job)
+        shutil.rmtree(tmp, ignore_errors=True)
+        if done:
+            done()
+        return jsonify(error="Cancelled"), 409
     job_set(job, status="running", error="", finished=None, note="Reading…")
     worker_key = job.get("id") if job else None
     if worker_key:
@@ -2846,6 +2892,8 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
                     if job is not None:
                         opts["progress_hooks"] = [_job_progress(job)]
                         opts["postprocessor_hooks"] = [_job_pp(job)]
+                    if _is_cancelled(job):
+                        raise JobCancelled()
                     with YoutubeDL(opts) as ydl:
                         ydl.download([url])
 
@@ -2870,6 +2918,8 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
                 # YouTube's "Video unavailable" is often transient throttling
                 # after a big batch; retrying the exact ids usually recovers it.
                 for _attempt in range(2):
+                    if _is_cancelled(job):
+                        raise JobCancelled()
                     ids, seen = [], set()
                     for vid, _reason in parse_skips(errors):
                         # Only real video ids are worth retrying; a playlist id
@@ -2917,6 +2967,8 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
                 # Last resort for truly dead entries: an official re-upload.
                 left, replaced, tried = [], [], 0
                 for vid, reason in parse_skips(errors):
+                    if _is_cancelled(job):
+                        raise JobCancelled()
                     info = info_by_id.get(vid) or {}
                     title = info.get("title") or ""
                     artist = info.get("uploader") or ""
@@ -3018,6 +3070,9 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
                             subs=extras["subs"], text=extras["text"])
             except Exception as e:
                 failure = e
+            if _is_cancelled(job):
+                job_cancelled(job)
+                return jsonify(error="Cancelled"), 409
             if mode == "everything":
                 doc_error = collect_documents(url, cookies, tmp)
                 if doc_error and failure is None and not os.listdir(tmp):
@@ -3096,6 +3151,28 @@ def download():
 @app.get("/jobs")
 def jobs():
     return jsonify(jobs=jobs_public())
+
+
+@app.post("/cancel")
+def cancel():
+    """Stop one download: the progress hooks raise, ffmpeg children get killed."""
+    if not request.is_json:
+        return jsonify(error="JSON required"), 415
+    job_id = str((request.get_json(silent=True) or {}).get("id") or "")
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if job is None:
+            return jsonify(error="Unknown download"), 404
+        if job["status"] not in JOB_ACTIVE:
+            return jsonify(error="That download already finished"), 409
+        job.update(cancel=True, note="Cancelling…", updated=time.time())
+        if job["status"] == "queued":
+            job.update(status="cancelled", error="Cancelled", note="",
+                       speed=None, eta=None, finished=job["updated"])
+    with KILL_LOCK:
+        # No worker thread to notice the flag yet, or it is stuck in ffmpeg.
+        KILL_QUEUE.append(job_id)
+    return jsonify(ok=True)
 
 
 EXT_TTL = 300

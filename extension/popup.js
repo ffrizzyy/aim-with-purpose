@@ -134,7 +134,7 @@ $("run").addEventListener("click", startApp);
 
 /* live download queue */
 const isActive = s => s === "queued" || s === "running";
-const isEnded = s => s === "done" || s === "error";
+const isEnded = s => s === "done" || s === "error" || s === "cancelled";
 const rate = bps => !bps ? "" :
   bps >= 1048576 ? (bps / 1048576).toFixed(1) + " MB/s" : Math.max(1, Math.round(bps / 1024)) + " KB/s";
 const eta = s => s == null ? "" :
@@ -148,6 +148,7 @@ function renderJobs(jobs) {
   const active = jobs.filter(j => isActive(j.status));
   const done = jobs.filter(j => j.status === "done").length;
   const bad = jobs.filter(j => j.status === "error").length;
+  const cancelled = jobs.filter(j => j.status === "cancelled").length;
   const nums = active.map(j => j.progress).filter(p => typeof p === "number");
   const overall = !active.length ? 1
     : nums.length === active.length ? nums.reduce((a, b) => a + b, 0) / active.length : null;
@@ -155,6 +156,7 @@ function renderJobs(jobs) {
     active.length ? active.length + " running" : "",
     done ? done + " done" : "",
     bad ? bad + " failed" : "",
+    cancelled ? cancelled + " cancelled" : "",
   ].filter(Boolean).join(" · ");
   const fill = $("qfill");
   fill.classList.toggle("ind", overall === null);
@@ -175,6 +177,7 @@ function renderJobs(jobs) {
     m.textContent = j.status === "queued" ? "Queued"
       : j.status === "done" ? "Done"
       : j.status === "error" ? "Failed"
+      : j.status === "cancelled" ? "Cancelled"
       : ([pct, rate(j.speed), j.eta != null ? eta(j.eta) : ""].filter(Boolean).join(" ") || "…");
     const bar = document.createElement("div");
     bar.className = "qbar";
@@ -182,7 +185,19 @@ function renderJobs(jobs) {
     i.style.width = isEnded(j.status) ? "100%"
       : typeof j.progress === "number" ? Math.round(j.progress * 100) + "%" : "0%";
     bar.appendChild(i);
-    li.append(t, m, bar);
+    if (isActive(j.status)) {
+      const c = document.createElement("button");
+      c.className = "qc";
+      c.type = "button";
+      c.textContent = "Cancel";
+      c.title = "Stop this download";
+      c.addEventListener("click", async () => {
+        c.disabled = true;
+        c.textContent = "Cancelling…";
+        try { await chrome.runtime.sendMessage({ type: "cancel", id: j.id }); } catch {}
+      });
+      li.append(t, m, c, bar);
+    } else li.append(t, m, bar);
     list.appendChild(li);
   });
 }

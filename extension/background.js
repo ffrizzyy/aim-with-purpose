@@ -105,6 +105,20 @@ async function getJobs() {
   }
 }
 
+async function cancelJob(id) {
+  try {
+    const res = await fetch(`${BASE}/cancel`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id }),
+    });
+    const data = await res.json().catch(() => ({}));
+    return res.ok ? { ok: true } : { ok: false, error: data.error || `App error ${res.status}` };
+  } catch {
+    return { ok: false, error: "App is not running" };
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg) return;
   if (msg.type === "status") {
@@ -113,6 +127,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg.type === "jobs") {
     getJobs().then(sendResponse);
+    return true;
+  }
+  if (msg.type === "cancel") {
+    cancelJob(msg.id).then(sendResponse);
     return true;
   }
   if (msg.type !== "grab") return;
