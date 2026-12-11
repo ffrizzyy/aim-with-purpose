@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -59,6 +60,14 @@ class FakeYDL:
 class FailYDL(FakeYDL):
     def download(self, urls):
         raise RuntimeError("boom")
+
+
+class HoldYDL(FakeYDL):
+    gate = threading.Event()
+
+    def download(self, urls):
+        type(self).gate.wait(5)
+        super().download(urls)
 
 
 class InfoFailYDL(FakeYDL):
@@ -341,50 +350,91 @@ class AppTests(unittest.TestCase):
             self.assertEqual(r.status_code, 400)
             self.assertFalse(os.path.exists(LAST["ydl"].tmp))
 
+    def _wait_ext(self, token, timeout=10):
+        deadline = time.time() + timeout
+        body = None
+        while time.time() < deadline:
+            r = self.client.get("/ext/ready/" + token)
+            if r.status_code == 200:
+                body = r.get_json()
+                if body["status"] != "working":
+                    break
+            time.sleep(0.02)
+        self.assertIsNotNone(body, "extension package did not finish")
+        while time.time() < deadline and app.EXT_BUSY:
+            time.sleep(0.02)
+        return body
+
     def test_extension_ticket_downloads_once(self):
         FakeYDL.files = ["mp4"]
-        r = self.client.post("/ext/ticket", json={"url": "https://x.com/a"})
-        self.assertEqual(r.status_code, 200)
-        ticket = r.get_json()
-        self.assertTrue(ticket["url"].endswith("/ext/file/" + ticket["token"]))
-        self.assertEqual(len(app.EXT_JOBS), 1)
-
         with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            r = self.client.post("/ext/ticket", json={"url": "https://x.com/a"})
+            self.assertEqual(r.status_code, 200)
+            ticket = r.get_json()
+            self.assertTrue(ticket["url"].endswith("/ext/file/" + ticket["token"]))
+            self.assertEqual(len(app.EXT_JOBS), 1)
+            ready = self._wait_ext(ticket["token"])
+            self.assertEqual(ready["status"], "ready")
+            self.assertTrue(ready["url"].endswith("/ext/file/" + ticket["token"]))
+            entry = app.EXT_JOBS[ticket["token"]]
+            tmp = entry["tmp"]
+            self.assertTrue(os.path.exists(entry["path"]))
+
+            # Chrome only gets this URL once the file exists; serving is instant.
             f = self.client.get("/ext/file/" + ticket["token"])
             body = f.get_data()
             self.assertEqual(f.status_code, 200)
             self.assertIn("abc123.mp4", f.headers.get("Content-Disposition"))
             f.close()
-        self.assertEqual(body, b"payload-mp4")
-        self.assertEqual(app.EXT_BUSY, 0)
-        self.assertFalse(os.path.exists(LAST["ydl"].tmp))
+            self.assertEqual(body, b"payload-mp4")
+            self.assertEqual(app.EXT_BUSY, 0)
 
-        # A browser retry re-serves the file instead of saving a 404 as a file.
-        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            # A browser retry re-serves the finished file instead of saving a 404.
             f = self.client.get("/ext/file/" + ticket["token"])
             self.assertEqual(f.status_code, 200)
-            f.get_data()
+            self.assertEqual(f.get_data(), b"payload-mp4")
             f.close()
-        self.assertEqual(app.EXT_BUSY, 0)
 
-        app.EXT_JOBS[ticket["token"]]["at"] = 0
-        app._ext_prune()
+            app.EXT_JOBS[ticket["token"]]["at"] = 0
+            app._ext_prune()
+        self.assertFalse(os.path.exists(tmp))
         self.assertEqual(self.client.get("/ext/file/" + ticket["token"]).status_code, 404)
 
+    def test_extension_failure_never_starts_a_browser_download(self):
+        with mock.patch.object(app, "YoutubeDL", FailYDL):
+            r = self.client.post("/ext/ticket", json={"url": "https://x.com/a"})
+            self.assertEqual(r.status_code, 200)
+            token = r.get_json()["token"]
+            ready = self._wait_ext(token)
+        self.assertEqual(ready["status"], "error")
+        self.assertIn("error", ready)
+        self.assertEqual(self.client.get("/ext/file/" + token).status_code, 409)
+
+    def test_extension_ticket_reuses_active_job(self):
+        HoldYDL.files = ["mp4"]
+        HoldYDL.gate.clear()
+        try:
+            with mock.patch.object(app, "YoutubeDL", HoldYDL):
+                one = self.client.post("/ext/ticket", json={"url": "https://x.com/a"}).get_json()
+                two = self.client.post("/ext/ticket", json={"url": "https://x.com/a"}).get_json()
+                self.assertEqual(one["token"], two["token"])
+                self.assertEqual(len(app.EXT_JOBS), 1)
+                HoldYDL.gate.set()
+                self._wait_ext(one["token"])
+        finally:
+            HoldYDL.gate.set()
+
     def test_extension_ticket_converts_cookies(self):
-        r = self.client.post(
-            "/ext/ticket",
-            json={
-                "url": "https://www.instagram.com/p/abc/",
-                "cookies": "Cookie: sessionid=abc; csrftoken=def",
-            },
-        )
-        self.assertEqual(r.status_code, 200)
-        token = r.get_json()["token"]
         with mock.patch.object(app, "YoutubeDL", FakeYDL):
-            f = self.client.get("/ext/file/" + token)
-            f.get_data()
-            f.close()
+            r = self.client.post(
+                "/ext/ticket",
+                json={
+                    "url": "https://www.instagram.com/p/abc/",
+                    "cookies": "Cookie: sessionid=abc; csrftoken=def",
+                },
+            )
+            self.assertEqual(r.status_code, 200)
+            self._wait_ext(r.get_json()["token"])
         self.assertIn(".instagram.com\tTRUE\t/\tTRUE\t2147483647\tsessionid\tabc", LAST["cookie_text"])
 
     def test_extension_ticket_validation_and_expiry(self):
@@ -395,6 +445,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(r.status_code, 400)
         self.assertEqual(r.get_json()["error"], "Link not supported")
         self.assertEqual(self.client.get("/ext/file/missing").status_code, 404)
+        self.assertEqual(self.client.get("/ext/ready/missing").status_code, 404)
 
         app.EXT_JOBS["old"] = {"at": 0}
         app._ext_prune()

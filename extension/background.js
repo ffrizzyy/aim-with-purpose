@@ -43,6 +43,29 @@ async function post(path, url, mode) {
   return res.ok ? data : { error: data.error || `App error ${res.status}` };
 }
 
+async function waitReady(token, fallbackUrl) {
+  const deadline = Date.now() + 20 * 60 * 1000;
+  let delay = 600;
+  while (Date.now() < deadline) {
+    try { await chrome.runtime.getPlatformInfo(); } catch {}
+    try {
+      const res = await fetch(`${BASE}/ext/ready/${token}`, { cache: "no-store" });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.status === "ready") return { url: data.url };
+      if (data.status === "error") return { error: data.error || "Download failed" };
+      if (res.status === 404) return { url: fallbackUrl }; // older app streams on /ext/file
+      if (res.status >= 400 && res.status < 500) {
+        return { error: data.error || `App error ${res.status}` };
+      }
+    } catch {
+      // App busy or briefly unreachable; keep polling.
+    }
+    await new Promise((r) => setTimeout(r, delay));
+    delay = Math.min(delay + 200, 2000);
+  }
+  return { error: "The app is taking too long — try again" };
+}
+
 async function grab(url, fallback, mode) {
   if (!url || !/^https?:\/\//i.test(url)) {
     flash("!", "Open a social post first");
@@ -63,7 +86,11 @@ async function grab(url, fallback, mode) {
     if (out.error) throw new Error(out.error);
     out = await post("/ext/ticket", target, mode);
     if (out.error) throw new Error(out.error);
-    await chrome.downloads.download({ url: out.url, saveAs: false, conflictAction: "uniquify" });
+    // Wait for the app to finish the file first: a download that starts too
+    // early would save the app's JSON error as a file when something fails.
+    const ready = await waitReady(out.token, out.url);
+    if (ready.error) throw new Error(ready.error);
+    await chrome.downloads.download({ url: ready.url, saveAs: false, conflictAction: "uniquify" });
     flash("✓", "Download started");
     return { ok: true };
   } catch (err) {

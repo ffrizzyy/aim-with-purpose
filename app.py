@@ -2799,7 +2799,7 @@ def jobs_busy():
                    for j in JOBS.values())
 
 
-def download_response(url, browser, mode, extras, cookies, done=None, job=None):
+def download_response(url, browser, mode, extras, cookies, done=None, job=None, keep=None):
     tmp = tempfile.mkdtemp(prefix="aim_with_purpose_")
     handed_off = False
     failure = None
@@ -3132,6 +3132,15 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
                     zf.write(os.path.join(tmp, f), f)
             name, mimetype = zname, "application/zip"
 
+        if keep is not None:
+            # Extension flow: hold the package on disk so the browser only ever
+            # downloads a file that is already complete.
+            keep(tmp, path, name, mimetype)
+            job_done(job, name)
+            retire_worker()
+            handed_off = True
+            return "kept"
+
         response = send_file(path, as_attachment=True, download_name=name, mimetype=mimetype)
         if response.status_code not in (200, 206):
             close = getattr(response.response, "close", None)
@@ -3210,11 +3219,21 @@ EXT_BUSY_AT = 0.0
 EXT_BUSY_LOCK = threading.Lock()
 
 
+def _ext_drop(entry):
+    tmp = entry.get("tmp")
+    if tmp:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def _ext_prune():
     now = time.time()
     with EXT_LOCK:
-        for token, job in list(EXT_JOBS.items()):
-            if now - job["at"] > EXT_TTL:
+        for token, entry in list(EXT_JOBS.items()):
+            # A prepared package sits on disk for a few minutes so browser
+            # retries can re-fetch it; a job still preparing gets longer.
+            limit = 3600 if entry.get("status") == "working" else EXT_TTL
+            if now - entry.get("at", 0) > limit:
+                _ext_drop(entry)
                 del EXT_JOBS[token]
 
 
@@ -3311,6 +3330,50 @@ def ext_check():
     return jsonify(ok=True)
 
 
+def _ext_prepare(token):
+    """Build the package in the background, before any browser download starts."""
+    with EXT_LOCK:
+        entry = EXT_JOBS.get(token)
+    if not entry:
+        return
+
+    # Keep the server alive while preparing, even if the app tab is in the
+    # background and its heartbeat is throttled.
+    global EXT_BUSY, EXT_BUSY_AT
+    with EXT_BUSY_LOCK:
+        EXT_BUSY += 1
+        EXT_BUSY_AT = time.time()
+
+    def keep(tmp, path, name, mimetype):
+        with EXT_LOCK:
+            entry.update(status="ready", tmp=tmp, path=path, name=name,
+                         mimetype=mimetype, at=time.time())
+
+    try:
+        message = "Download failed"
+        try:
+            with app.test_request_context():
+                result = download_response(
+                    entry["url"], entry["browser"], entry["mode"], entry["extras"],
+                    entry["cookies"], job=entry.get("job"), keep=keep,
+                )
+            if result == "kept":
+                return
+            if isinstance(result, tuple):
+                body, _status = result
+                message = (body.get_json(silent=True) or {}).get("error") or message
+        except Exception as e:
+            message = str(e) or message
+        with EXT_LOCK:
+            entry.update(status="error", error=message, at=time.time())
+        job = entry.get("job")
+        if job and job.get("status") in JOB_ACTIVE:
+            job_fail(job, message)
+    finally:
+        with EXT_BUSY_LOCK:
+            EXT_BUSY = max(0, EXT_BUSY - 1)
+
+
 @app.post("/ext/ticket")
 def ext_ticket():
     if not request.is_json:
@@ -3320,6 +3383,15 @@ def ext_ticket():
         return jsonify(error=error), 400
 
     _ext_prune()
+    base = request.host_url.rstrip("/")
+
+    # A double click must not run the same playlist twice: YouTube throttles
+    # concurrent batch downloads and then every entry fails.
+    with EXT_LOCK:
+        for tok, entry in EXT_JOBS.items():
+            if entry.get("status") == "working" and entry.get("url") == url and entry.get("mode") == mode:
+                return jsonify(token=tok, url=f"{base}/ext/file/{tok}")
+
     token = secrets.token_urlsafe(24)
     job = job_new(url, mode, "ext")
     with EXT_LOCK:
@@ -3330,43 +3402,60 @@ def ext_ticket():
             "extras": extras,
             "cookies": cookies,
             "job": job,
+            "status": "working",
+            "error": None,
+            "tmp": None,
+            "path": None,
+            "name": None,
+            "mimetype": None,
             "at": time.time(),
         }
-    return jsonify(token=token, url=request.host_url.rstrip("/") + f"/ext/file/{token}")
+    threading.Thread(target=_ext_prepare, args=(token,), daemon=True).start()
+    return jsonify(token=token, url=f"{base}/ext/file/{token}")
+
+
+@app.get("/ext/ready/<token>")
+def ext_ready(token):
+    """Poll target for the extension: never hand Chrome an unfinished file."""
+    _ext_prune()
+    with EXT_LOCK:
+        entry = EXT_JOBS.get(token)
+        if entry is None:
+            return jsonify(error="Ticket expired"), 404
+        status = entry.get("status") or "working"
+        error = entry.get("error") or ""
+    if status == "ready":
+        return jsonify(status="ready",
+                       url=request.host_url.rstrip("/") + f"/ext/file/{token}")
+    if status == "error":
+        return jsonify(status="error", error=error or "Download failed")
+    return jsonify(status="working")
 
 
 @app.get("/ext/file/<token>")
 def ext_file(token):
     _ext_prune()
-    # Not popped: if the browser loses the connection it re-requests the same
-    # URL, and answering 404 would save that error as a stray file. The token
-    # expires with the 5-minute TTL instead.
-    with EXT_LOCK:
-        job = EXT_JOBS.get(token)
-    if not job:
-        return jsonify(error="Ticket expired"), 404
-
-    # Keep the server alive while the browser is still pulling this file, even
-    # if the app tab is in the background and its heartbeat is throttled.
-    global EXT_BUSY, EXT_BUSY_AT
-    with EXT_BUSY_LOCK:
-        EXT_BUSY += 1
-        EXT_BUSY_AT = time.time()
-    released = False
-
-    def release():
-        nonlocal released
-        if released:
-            return
-        released = True
-        global EXT_BUSY
-        with EXT_BUSY_LOCK:
-            EXT_BUSY = max(0, EXT_BUSY - 1)
-
-    return download_response(
-        job["url"], job["browser"], job["mode"], job["extras"], job["cookies"],
-        done=release, job=job.get("job"),
-    )
+    # Older extensions hit this URL straight after /ext/ticket; wait for the
+    # package instead of streaming it while it is still being built.
+    deadline = time.time() + 300
+    while True:
+        with EXT_LOCK:
+            entry = EXT_JOBS.get(token)
+            if entry is None:
+                return jsonify(error="Ticket expired"), 404
+            status = entry.get("status") or "working"
+            if status == "ready":
+                path, name = entry["path"], entry["name"]
+                mimetype = entry.get("mimetype")
+                break
+            if status == "error":
+                return jsonify(error=entry.get("error") or "Download failed"), 409
+        if time.time() > deadline:
+            return jsonify(error="The app is still preparing this file — try again"), 504
+        time.sleep(0.4)
+    # Not popped: a browser retry re-fetches the same finished file; the
+    # package is deleted by the TTL prune instead.
+    return send_file(path, as_attachment=True, download_name=name, mimetype=mimetype)
 
 
 @app.post("/edge/start")
