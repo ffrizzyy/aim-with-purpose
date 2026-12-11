@@ -1192,25 +1192,45 @@ class _YtdlErrors:
         self.sink.append(str(msg))
 
 
-def playlist_titles(url: str, browser: str, cookies: str) -> dict:
-    """Cheap flat listing of a playlist: video id -> title, uploader, duration."""
-    try:
-        with cookie_file(cookies) as cookiefile:
-            opts = {**base_opts(browser, cookiefile), "skip_download": True,
+def playlist_probe(url: str, browser: str, cookies: str):
+    """Flat-check a playlist before downloading it: (songs, problem).
+
+    A private, deleted or empty playlist is caught here in seconds, so the
+    job warns instead of downloading nothing for minutes.
+    """
+    def probe(b, c):
+        with cookie_file(c) as cookiefile:
+            opts = {**base_opts(b, cookiefile), "skip_download": True,
                     "extract_flat": "in_playlist", "playlistend": None, "socket_timeout": 20}
             with YoutubeDL(opts) as ydl:
-                meta = ydl.extract_info(url, download=False)
-    except Exception:
-        return {}
-    titles = {}
+                return ydl.extract_info(url, download=False)
+
+    try:
+        meta = probe(browser, cookies)
+    except Exception as e:
+        if is_youtube(url) and (cookies or browser):
+            try:
+                meta = probe("", "")
+            except Exception:
+                return {}, friendly(e, "playlist")
+        return {}, friendly(e, "playlist")
+    songs = {}
     for entry in (meta or {}).get("entries") or []:
         if entry and entry.get("id"):
-            titles[entry["id"]] = {
+            songs[entry["id"]] = {
                 "title": entry.get("title") or entry["id"],
                 "uploader": entry.get("uploader") or entry.get("channel") or "",
                 "duration": entry.get("duration") or 0,
             }
-    return titles
+    if "entries" in (meta or {}) and not songs:
+        return {}, "That playlist has no visible songs — it is private or empty"
+    return songs, None
+
+
+def playlist_titles(url: str, browser: str, cookies: str) -> dict:
+    """Cheap flat listing of a playlist: video id -> title, uploader, duration."""
+    songs, _problem = playlist_probe(url, browser, cookies)
+    return songs
 
 
 def short_reason(msg: str) -> str:
@@ -1370,6 +1390,12 @@ def friendly(exc: Exception, what: str = "video", mode: str = "video") -> str:
         return "That's a members-only upload — it needs the matching YouTube login"
     if "video unavailable" in msg or "this video is unavailable" in msg or "has been removed" in msg or "no longer available" in msg:
         return f"That {what} is private, removed, or region-locked"
+    if what == "playlist" and any(k in msg for k in ("private", "sign in", "login", "log in",
+                                                     "not a bot", "captcha", "members-only")):
+        return "That playlist is private — sign in to the account that can open it, or import cookies.txt"
+    if what == "playlist" and any(k in msg for k in ("does not exist", "unavailable", "removed",
+                                                     "deleted", "404")):
+        return "That playlist is private or deleted — check the link, or import cookies.txt from the owner's account"
     if any(k in msg for k in ("log in", "login", "sign in", "private", "not a bot", "captcha")):
         return "Needs a login. Import cookies.txt or reuse a browser login"
     return f"Couldn't get that {what}"
@@ -2846,7 +2872,9 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
                 for _attempt in range(2):
                     ids, seen = [], set()
                     for vid, _reason in parse_skips(errors):
-                        if vid and vid not in seen:
+                        # Only real video ids are worth retrying; a playlist id
+                        # or channel handle in the same error shape is not.
+                        if len(vid) == 11 and vid not in seen:
                             seen.add(vid)
                             ids.append(vid)
                     if not ids:
@@ -2956,6 +2984,11 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
                     if "audio" in kinds:
                         run_any(AUDIO_FORMAT, ignore=True, skip=skipped)
                 elif mode == "audio":
+                    if whole:
+                        details, problem = playlist_probe(url, browser, cookies)
+                        if problem:
+                            job_fail(job, problem)
+                            return jsonify(error=problem), 400
                     run_any(AUDIO_FORMAT, thumbnail=extras["cover"], text=extras["text"],
                             title_name=what == "song", skip=skipped)
                     if whole and skipped and not _finished(tmp) and (cookies or browser):
@@ -2968,13 +3001,19 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
                         except Exception as e:
                             failure = failure or e
                     if whole and skipped:
-                        details = playlist_titles(url, browser, cookies)
+                        if details is None:
+                            details = playlist_titles(url, browser, cookies)
                         skipped = retry_skips(skipped)
                         if skipped and details:
                             skipped, replaced = alternate_skips(skipped, details)
                     if what == "song":
                         tidy_song_names(tmp)
                 else:
+                    if whole:
+                        _probe, problem = playlist_probe(url, browser, cookies)
+                        if problem:
+                            job_fail(job, problem)
+                            return jsonify(error=problem), 400
                     run_any(VIDEO_FORMAT, merge=True, thumbnail=extras["cover"],
                             subs=extras["subs"], text=extras["text"])
             except Exception as e:

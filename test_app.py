@@ -490,7 +490,7 @@ class AppTests(unittest.TestCase):
             def download(self, urls):
                 super().download(urls)
                 self.opts["logger"].error(
-                    "ERROR: [youtube] rawsong1: Private video. Sign in if you've been granted access")
+                    "ERROR: [youtube] rawsong0001: Private video. Sign in if you've been granted access")
 
         with mock.patch.object(app, "YoutubeDL", PartialYDL):
             r = self.client.post(
@@ -510,7 +510,7 @@ class AppTests(unittest.TestCase):
             self.assertIn("skipped songs.txt", names)
             report = zf.read("skipped songs.txt").decode("utf-8")
         self.assertIn("Downloaded 1 of 2 songs", report)
-        self.assertIn("https://music.youtube.com/watch?v=rawsong1", report)
+        self.assertIn("https://music.youtube.com/watch?v=rawsong0001", report)
         self.assertIn("Private video", report)
 
     def test_playlist_all_skipped_returns_error(self):
@@ -525,6 +525,39 @@ class AppTests(unittest.TestCase):
         self.assertEqual(r.status_code, 400)
         self.assertIn("skipped", r.get_json()["error"])
 
+    def test_private_playlist_warns_immediately(self):
+        class PrivateYDL(FakeYDL):
+            def extract_info(self, url, download=False):
+                raise RuntimeError(
+                    "ERROR: [youtube:tab] PLabc: This playlist is private. Sign in if you've been granted access")
+
+            def download(self, urls):
+                raise AssertionError("download must not start")
+
+        with mock.patch.object(app, "YoutubeDL", PrivateYDL):
+            r = self.client.post(
+                "/download", json={"url": "https://music.youtube.com/playlist?list=PLabc", "mode": "audio"}
+            )
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("private", r.get_json()["error"].lower())
+        self.assertFalse([o for o in LAST["passes"] if "format" in o])
+
+    def test_empty_playlist_warns_instead_of_downloading(self):
+        class EmptyYDL(FakeYDL):
+            def extract_info(self, url, download=False):
+                return {"entries": []}
+
+            def download(self, urls):
+                raise AssertionError("download must not start")
+
+        with mock.patch.object(app, "YoutubeDL", EmptyYDL):
+            r = self.client.post(
+                "/download", json={"url": "https://music.youtube.com/playlist?list=PLabc", "mode": "audio"}
+            )
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("no visible songs", r.get_json()["error"])
+        self.assertFalse([o for o in LAST["passes"] if "format" in o])
+
     def test_skip_report_names_song_with_link(self):
         class TitledYDL(FakeYDL):
             files = ["m4a"]
@@ -532,15 +565,15 @@ class AppTests(unittest.TestCase):
             def extract_info(self, url, download=False):
                 if url.startswith("ytsearch"):
                     return {"entries": []}
-                return {"entries": [{"id": "rawsong1", "title": "Lost Song",
+                return {"entries": [{"id": "rawsong0001", "title": "Lost Song",
                                      "uploader": "Artist", "duration": 200}]}
 
             def download(self, urls):
-                if any("rawsong1" in u for u in urls):
-                    self.opts["logger"].error("ERROR: [youtube] rawsong1: Video unavailable")
+                if any("rawsong0001" in u for u in urls):
+                    self.opts["logger"].error("ERROR: [youtube] rawsong0001: Video unavailable")
                     return
                 super().download(urls)
-                self.opts["logger"].error("ERROR: [youtube] rawsong1: Video unavailable")
+                self.opts["logger"].error("ERROR: [youtube] rawsong0001: Video unavailable")
 
         with mock.patch.object(app, "YoutubeDL", TitledYDL):
             r = self.client.post(
@@ -551,7 +584,7 @@ class AppTests(unittest.TestCase):
             r.close()
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             report = zf.read("skipped songs.txt").decode("utf-8")
-        self.assertIn("Lost Song — Unavailable — https://music.youtube.com/watch?v=rawsong1", report)
+        self.assertIn("Lost Song — Unavailable — https://music.youtube.com/watch?v=rawsong0001", report)
 
     def test_playlist_retries_transient_skips(self):
         class FlakyYDL(FakeYDL):
@@ -562,7 +595,7 @@ class AppTests(unittest.TestCase):
                 type(self).calls += 1
                 super().download(urls)
                 if type(self).calls == 1:
-                    self.opts["logger"].error("ERROR: [youtube] rawsong1: Video unavailable")
+                    self.opts["logger"].error("ERROR: [youtube] rawsong0001: Video unavailable")
 
         with mock.patch.object(app, "YoutubeDL", FlakyYDL):
             r = self.client.post(
@@ -591,16 +624,16 @@ class AppTests(unittest.TestCase):
                         {"id": "alt999", "title": "Lost Song", "uploader": "Artist - Topic",
                          "duration": 201},
                     ]}
-                return {"entries": [{"id": "rawsong1", "title": "Lost Song",
+                return {"entries": [{"id": "rawsong0001", "title": "Lost Song",
                                      "uploader": "Artist", "duration": 200}]}
 
             def download(self, urls):
-                if any("rawsong1" in u for u in urls):
-                    self.opts["logger"].error("ERROR: [youtube] rawsong1: Video unavailable")
+                if any("rawsong0001" in u for u in urls):
+                    self.opts["logger"].error("ERROR: [youtube] rawsong0001: Video unavailable")
                     return
                 super().download(urls)
                 if not any("alt999" in u for u in urls):
-                    self.opts["logger"].error("ERROR: [youtube] rawsong1: Video unavailable")
+                    self.opts["logger"].error("ERROR: [youtube] rawsong0001: Video unavailable")
 
         with mock.patch.object(app, "YoutubeDL", DeadThenAlt):
             r = self.client.post(
