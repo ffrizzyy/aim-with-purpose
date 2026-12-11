@@ -498,7 +498,7 @@ class AppTests(unittest.TestCase):
             )
             data = r.get_data()
             self.assertEqual(r.status_code, 200)
-            self.assertIn("aim-with-purpose.zip", r.headers.get("Content-Disposition"))
+            self.assertIn("filename=x.zip", r.headers.get("Content-Disposition"))
             r.close()
         down = [o for o in LAST["passes"] if "format" in o][0]
         self.assertTrue(down.get("ignoreerrors"))
@@ -648,6 +648,24 @@ class AppTests(unittest.TestCase):
         self.assertIn("Downloaded 1 of 1 songs; skipped 0", report)
         self.assertIn("Replaced with an alternate upload", report)
         self.assertIn("Lost Song — Artist - Topic", report)
+
+    def test_playlist_zip_is_named_after_the_playlist(self):
+        class TwoFilesYDL(FakeYDL):
+            files = ["m4a", "webp"]
+
+            def extract_info(self, url, download=False):
+                return {"title": "comfy", "entries": [{"id": "abc123", "title": "x"}]}
+
+        with mock.patch.object(app, "YoutubeDL", TwoFilesYDL):
+            r = self.client.post(
+                "/download", json={"url": "https://music.youtube.com/playlist?list=PLabc", "mode": "audio"}
+            )
+            data = r.get_data()
+            self.assertEqual(r.status_code, 200)
+            self.assertIn('filename=comfy.zip', r.headers.get("Content-Disposition"))
+            r.close()
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            self.assertEqual(sorted(zf.namelist()), ["Singer - x.m4a", "Singer - x.webp"])
 
     def test_pick_alternate_prefers_official_upload(self):
         entries = [

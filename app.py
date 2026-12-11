@@ -1216,7 +1216,7 @@ class _YtdlErrors:
 
 
 def playlist_probe(url: str, browser: str, cookies: str):
-    """Flat-check a playlist before downloading it: (songs, problem).
+    """Flat-check a playlist before downloading it: (songs, problem, title).
 
     A private, deleted or empty playlist is caught here in seconds, so the
     job warns instead of downloading nothing for minutes.
@@ -1235,8 +1235,8 @@ def playlist_probe(url: str, browser: str, cookies: str):
             try:
                 meta = probe("", "")
             except Exception:
-                return {}, friendly(e, "playlist")
-        return {}, friendly(e, "playlist")
+                return {}, friendly(e, "playlist"), ""
+        return {}, friendly(e, "playlist"), ""
     songs = {}
     for entry in (meta or {}).get("entries") or []:
         if entry and entry.get("id"):
@@ -1245,14 +1245,15 @@ def playlist_probe(url: str, browser: str, cookies: str):
                 "uploader": entry.get("uploader") or entry.get("channel") or "",
                 "duration": entry.get("duration") or 0,
             }
+    title = (meta or {}).get("title") or ""
     if "entries" in (meta or {}) and not songs:
-        return {}, "That playlist has no visible songs — it is private or empty"
-    return songs, None
+        return {}, "That playlist has no visible songs — it is private or empty", ""
+    return songs, None, title
 
 
 def playlist_titles(url: str, browser: str, cookies: str) -> dict:
     """Cheap flat listing of a playlist: video id -> title, uploader, duration."""
-    songs, _problem = playlist_probe(url, browser, cookies)
+    songs, _problem, _title = playlist_probe(url, browser, cookies)
     return songs
 
 
@@ -2783,6 +2784,8 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
     handed_off = False
     failure = None
     what = what_for(url)
+    whole = False
+    playlist_title = ""
     if _is_cancelled(job):
         job_cancelled(job)
         shutil.rmtree(tmp, ignore_errors=True)
@@ -3037,7 +3040,7 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
                         run_any(AUDIO_FORMAT, ignore=True, skip=skipped)
                 elif mode == "audio":
                     if whole:
-                        details, problem = playlist_probe(url, browser, cookies)
+                        details, problem, playlist_title = playlist_probe(url, browser, cookies)
                         if problem:
                             job_fail(job, problem)
                             return jsonify(error=problem), 400
@@ -3062,7 +3065,7 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
                         tidy_song_names(tmp)
                 else:
                     if whole:
-                        _probe, problem = playlist_probe(url, browser, cookies)
+                        _probe, problem, playlist_title = playlist_probe(url, browser, cookies)
                         if problem:
                             job_fail(job, problem)
                             return jsonify(error=problem), 400
@@ -3099,11 +3102,14 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None):
             path = os.path.join(tmp, files[0])
             name, mimetype = files[0], None
         else:  # several files (carousel or extras) -> zip
-            path = os.path.join(tmp, "aim-with-purpose.zip")
+            # A playlist's zip carries the playlist's name, not the app's.
+            base = safe_name(playlist_title or (job or {}).get("title") or "", "") if whole else ""
+            zname = f"{base}.zip" if base else "aim-with-purpose.zip"
+            path = os.path.join(tmp, zname)
             with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as zf:
                 for f in files:
                     zf.write(os.path.join(tmp, f), f)
-            name, mimetype = "aim-with-purpose.zip", "application/zip"
+            name, mimetype = zname, "application/zip"
 
         response = send_file(path, as_attachment=True, download_name=name, mimetype=mimetype)
         if response.status_code not in (200, 206):
