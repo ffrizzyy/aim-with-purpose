@@ -408,6 +408,22 @@ class AppTests(unittest.TestCase):
             ready = self._wait_ext(token)
         self.assertEqual(ready["status"], "error")
         self.assertIn("error", ready)
+
+    def test_ext_ready_reports_a_stalled_job_at_once(self):
+        # The prep thread can be stuck inside yt-dlp where it cannot be
+        # cancelled; the job watchdog marks it failed and the extension must
+        # hear that instead of polling "working" forever.
+        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            r = self.client.post("/ext/ticket", json={"url": "https://x.com/a"})
+            token = r.get_json()["token"]
+            self._wait_ext(token)
+        entry = app.EXT_JOBS[token]
+        entry["status"] = "working"
+        entry["job"]["status"] = "error"
+        entry["job"]["error"] = "Download stalled — no progress for 5 minutes"
+        body = self.client.get("/ext/ready/" + token).get_json()
+        self.assertEqual(body["status"], "error")
+        self.assertEqual(body["error"], "Download stalled — no progress for 5 minutes")
         self.assertEqual(self.client.get("/ext/file/" + token).status_code, 409)
 
     def test_extension_ticket_reuses_active_job(self):
@@ -649,9 +665,13 @@ class AppTests(unittest.TestCase):
             )
         self.assertEqual(r.status_code, 400)
         self.assertEqual(r.get_json()["error"], app.PLAYLIST_PRIVATE_MSG)
-        # Only the cookie pass ran; the anonymous fallback, retry pass and
-        # alternate-upload searches are all pointless here.
-        self.assertEqual(len([o for o in LAST["passes"] if "format" in o]), 1)
+        # Anonymous pass first, then the skipped ids with the signed-in
+        # session; the retry pass and alternate-upload searches are all
+        # pointless here.
+        formatted = [o for o in LAST["passes"] if "format" in o]
+        self.assertEqual(len(formatted), 2)
+        self.assertFalse(formatted[0].get("cookiefile"))
+        self.assertTrue(formatted[1].get("cookiefile"))
         self.assertFalse([o for o in LAST["passes"] if o.get("sleep_interval")])
 
     def test_playlist_fatal_messages(self):

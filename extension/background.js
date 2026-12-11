@@ -44,7 +44,9 @@ async function post(path, url, mode) {
 }
 
 async function waitReady(token, fallbackUrl) {
-  const deadline = Date.now() + 20 * 60 * 1000;
+  // A big playlist legitimately takes a while; a real stall is reported by
+  // the app within minutes, so a long cap only covers slow-but-working jobs.
+  const deadline = Date.now() + 45 * 60 * 1000;
   let delay = 600;
   while (Date.now() < deadline) {
     try { await chrome.runtime.getPlatformInfo(); } catch {}

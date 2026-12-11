@@ -1109,6 +1109,8 @@ def base_opts(browser: str, cookiefile: str | None = None) -> dict:
         "noplaylist": True,   # a video inside a playlist link -> just that video
         "playlistend": 20,    # cap for real playlists / carousels
         "js_runtimes": js_runtimes(),
+        # Without a timeout a stalled connection hangs the job forever.
+        "socket_timeout": 20,
     }
     if cookiefile:
         opts["cookiefile"] = cookiefile
@@ -2663,7 +2665,7 @@ JOB_KEEP = 900        # finished jobs stay visible for 15 minutes
 JOB_ACTIVE = ("queued", "running")
 JOB_STALE = 7200      # a running job that stopped reporting is not kept alive
 JOB_QUEUE_TTL = 600   # a ticket that never started is dropped after 10 minutes
-JOB_STALL = 900       # a running job with no progress for 15 minutes is marked failed
+JOB_STALL = 300       # a running job with no progress for 5 minutes is marked failed
 
 
 def job_new(url, mode, source):
@@ -3017,18 +3019,22 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None, 
                         ydl.download([url])
 
             def run_any(*args, **kw):
+                # YouTube stalls player requests made with a forwarded browser
+                # session, so try anonymously first and keep the login for the
+                # entries that actually need it.
+                passes = [(browser, cookies)]
+                if browser or cookies:
+                    passes = ([("", ""), (browser, cookies)] if is_youtube(url)
+                              else [(browser, cookies), ("", "")])
                 first = None
-                try:
-                    return run(browser, cookies, *args, **kw)
-                except PlaylistAuthError:
-                    raise  # a locked playlist won't unlock without cookies
-                except Exception as e:
-                    first = e
-                if is_youtube(url) and (cookies or browser):
+                for b, c in passes:
                     try:
-                        return run("", "", *args, **kw)
-                    except Exception:
-                        pass
+                        return run(b, c, *args, **kw)
+                    except PlaylistAuthError:
+                        raise  # a locked playlist won't unlock without cookies
+                    except Exception as e:
+                        if first is None:
+                            first = e
                 raise first
 
             def song_outtmpl():
@@ -3055,9 +3061,12 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None, 
                         time.sleep(30)
                     again: list = []
                     try:
-                        with cookie_file(cookies) as cookiefile:
+                        # A fresh anonymous session retries YouTube's transient
+                        # throttling better than the stalled logged-in one.
+                        rb, rc = ("", "") if is_youtube(url) else (browser, cookies)
+                        with cookie_file(rc) as cookiefile:
                             opts = {
-                                **base_opts(browser, cookiefile),
+                                **base_opts(rb, cookiefile),
                                 "outtmpl": song_outtmpl(),
                                 "format": AUDIO_FORMAT,
                                 "socket_timeout": 30,
@@ -3110,8 +3119,9 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None, 
                     ok = False
                     if cand and cand.get("id"):
                         try:
-                            with cookie_file(cookies) as cookiefile:
-                                opts = {**base_opts(browser, cookiefile),
+                            cb, cc = ("", "") if is_youtube(url) else (browser, cookies)
+                            with cookie_file(cc) as cookiefile:
+                                opts = {**base_opts(cb, cookiefile),
                                         "outtmpl": song_outtmpl(),
                                         "format": AUDIO_FORMAT, "socket_timeout": 30}
                                 if job is not None:
@@ -3166,16 +3176,51 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None, 
                         job_set(job, note="Downloading songs…")
                     run_any(AUDIO_FORMAT, thumbnail=extras["cover"], text=extras["text"],
                             title_name=what == "song", skip=skipped)
-                    if (whole and skipped and not _finished(tmp) and (cookies or browser)
-                            and not _locked_out(skipped)):
-                        # Every entry failed with cookies; maybe an anonymous
-                        # run would have worked, as for single videos.
-                        skipped.clear()
-                        try:
-                            run("", "", AUDIO_FORMAT, thumbnail=extras["cover"],
-                                text=extras["text"], title_name=what == "song", skip=skipped)
-                        except Exception as e:
-                            failure = failure or e
+                    if whole and skipped and not _finished(tmp) and (cookies or browser):
+                        if is_youtube(url) and _locked_out(skipped):
+                            # The anonymous pass could not open these; the
+                            # signed-in account might. Only the skipped ids
+                            # run with the login, so a slow session cannot
+                            # stall the whole batch.
+                            ids, seen = [], set()
+                            for vid, _reason in parse_skips(skipped):
+                                if len(vid) == 11 and vid not in seen:
+                                    seen.add(vid)
+                                    ids.append(vid)
+                            if ids:
+                                job_set(job, note=f"Signing in for {len(ids)} song"
+                                                  f"{'s' if len(ids) != 1 else ''}…")
+                                again: list = []
+                                try:
+                                    with cookie_file(cookies) as cookiefile:
+                                        opts = {**base_opts(browser, cookiefile),
+                                                "outtmpl": song_outtmpl(),
+                                                "format": AUDIO_FORMAT,
+                                                "socket_timeout": 30,
+                                                "ignoreerrors": True,
+                                                "logger": _YtdlErrors(again)}
+                                        if extras["cover"]:
+                                            opts["writethumbnail"] = True
+                                        if extras["text"]:
+                                            opts["writedescription"] = True
+                                        if job is not None:
+                                            opts["progress_hooks"] = [_job_progress(job)]
+                                            opts["postprocessor_hooks"] = [_job_pp(job)]
+                                        with YoutubeDL(opts) as ydl:
+                                            ydl.download([f"https://www.youtube.com/watch?v={vid}"
+                                                          for vid in ids])
+                                    skipped = again
+                                except Exception:
+                                    pass  # keep the anonymous skip report
+                        elif not is_youtube(url) and not _locked_out(skipped):
+                            # Cookies failed everywhere; an anonymous run
+                            # might still work, as for single videos.
+                            skipped.clear()
+                            try:
+                                run("", "", AUDIO_FORMAT, thumbnail=extras["cover"],
+                                    text=extras["text"], title_name=what == "song", skip=skipped)
+                            except Exception as e:
+                                failure = failure or e
                     if whole and skipped:
                         if not _finished(tmp) and _locked_out(skipped):
                             # Nothing downloaded and every song needs a login:
@@ -3408,8 +3453,15 @@ def ext_check():
                 return ydl.extract_info(url, download=False)
 
     what = "playlist" if is_youtube_playlist(url) else what_for(url)
+    first, second = (browser, cookies), None
+    if browser or cookies:
+        if is_youtube(url):
+            # YouTube stalls requests that carry a forwarded browser session.
+            first, second = ("", ""), (browser, cookies)
+        else:
+            second = ("", "")
     try:
-        meta = probe(browser, cookies)
+        meta = probe(*first)
     except Exception as e:
         if mode == "everything":
             try:
@@ -3418,9 +3470,9 @@ def ext_check():
                 pass
             else:
                 return jsonify(ok=True)
-        if is_youtube(url) and (cookies or browser):
+        if second:
             try:
-                meta = probe("", "")
+                meta = probe(*second)
             except Exception:
                 return jsonify(error=friendly(e, what, mode)), 400
         else:
@@ -3540,6 +3592,13 @@ def ext_ready(token):
             return jsonify(error="Ticket expired"), 404
         status = entry.get("status") or "working"
         error = entry.get("error") or ""
+        job = entry.get("job")
+    # The prep thread can be stuck inside yt-dlp where it cannot be killed;
+    # the job's own watchdog still marks it failed, so report that at once.
+    if status == "working" and job and job.get("status") in ("error", "cancelled"):
+        return jsonify(status="error",
+                       error=job.get("error") or ("Cancelled" if job.get("status") == "cancelled"
+                                                  else "Download failed"))
     if status == "ready":
         return jsonify(status="ready",
                        url=request.host_url.rstrip("/") + f"/ext/file/{token}")
@@ -3566,6 +3625,9 @@ def ext_file(token):
                 break
             if status == "error":
                 return jsonify(error=entry.get("error") or "Download failed"), 409
+            job = entry.get("job")
+            if job and job.get("status") in ("error", "cancelled"):
+                return jsonify(error=job.get("error") or "Download failed"), 409
         if time.time() > deadline:
             return jsonify(error="The app is still preparing this file — try again"), 504
         time.sleep(0.4)
