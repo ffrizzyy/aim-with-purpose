@@ -3,8 +3,12 @@ const NATIVE = "com.aimwithpurpose.launcher";
 const $ = (id) => document.getElementById(id);
 
 let pageUrl = "";
+let tabId = null;
 let busy = false;
 let latestJobs = [];
+let checklist = null; // local HTML checklist rows; null on normal pages
+let blocked = "";     // why the button stays disabled
+let tracked = "";     // checklist job shown in the queue, for the final message
 
 function setStatus(state, text) {
   const el = $("status");
@@ -35,7 +39,7 @@ async function appRunning() {
 
 function showRunning(on) {
   setStatus(on ? "on" : "off", on ? "App is running" : "App is not running");
-  $("go").disabled = !on || busy;
+  $("go").disabled = !on || busy || !!blocked;
   $("run").hidden = on;
 }
 
@@ -69,7 +73,7 @@ async function startApp() {
   for (let i = 0; i < 60; i++) {
     if (await appRunning()) {
       showRunning(true);
-      setMessage("App started — press Download when ready.", "good");
+      setMessage(checklist ? "App started — press Save when ready." : "App started — press Download when ready.", "good");
       return;
     }
     await sleep(500);
@@ -79,10 +83,138 @@ async function startApp() {
   setMessage("The app didn't answer in time. Open Aim with Purpose.exe manually.", "bad");
 }
 
+/* Local HTML checklist (file:///…/redownload.html): unticked songs with a link
+   are saved by the app as m4a straight into the _incoming folder beside it. */
+function checklistRows() {
+  const isSearch = (u) => {
+    try {
+      const p = new URL(u), h = p.hostname.toLowerCase(), path = p.pathname.toLowerCase();
+      return ((h === "youtube.com" || h.endsWith(".youtube.com")) && path.startsWith("/results"))
+        || (h === "music.youtube.com" && path.startsWith("/search"));
+    } catch (e) { return true; }
+  };
+  const rows = [], seen = new Set();
+  const add = (u, d) => {
+    u = String(u || "").trim();
+    if (!/^https?:\/\//i.test(u) || isSearch(u)) return;
+    const key = u + "\n" + (d || "");
+    if (seen.has(key)) return;
+    seen.add(key);
+    rows.push({ u, d: d || "" });
+  };
+  try {
+    if (typeof ITEMS !== "undefined" && Array.isArray(ITEMS)) {
+      const done = (typeof checked !== "undefined" && checked) || {};
+      for (const it of ITEMS) {
+        if (!it || done[it.dest]) continue;
+        add(it.ytm || it.watch || it.url || it.link || it.yt, it.dest || "");
+      }
+      const total = ITEMS.length;
+      const doneN = ITEMS.filter((it) => it && done[it.dest]).length;
+      return { ok: true, rows, total, done: doneN };
+    }
+  } catch (e) {}
+  // Plain HTML list: links in rows whose checkbox (if any) is not ticked.
+  const rowOf = (el) => {
+    try {
+      const box = el.closest("tr, li, p, div");
+      const cb = box && box.querySelector("input[type=checkbox]");
+      return cb ? { done: cb.checked, d: cb.dataset.d || "" } : { done: false, d: "" };
+    } catch (e) { return { done: false, d: "" }; }
+  };
+  for (const a of document.querySelectorAll("a[href]")) {
+    const r = rowOf(a);
+    if (!r.done) add(a.href, r.d);
+  }
+  return rows.length
+    ? { ok: true, rows, total: rows.length, done: 0 }
+    : { ok: false, rows: [], error: "No songs with a downloadable link were found on this page." };
+}
+
+async function readChecklist(id) {
+  let why = "";
+  // The page keeps ITEMS and the ticked map in its own script scope, so read
+  // it in the page's world first; the DOM fallback only sees filtered rows.
+  for (const world of ["MAIN", "ISOLATED"]) {
+    try {
+      const [out] = await chrome.scripting.executeScript({ target: { tabId: id }, world, func: checklistRows });
+      if (out && out.result) return out.result;
+    } catch (e) { why = String((e && e.message) || e); }
+  }
+  return {
+    ok: false, rows: [],
+    error: /cannot access|file access|permission/i.test(why)
+      ? "Turn on “Allow access to file URLs” for Aim with Purpose in edge://extensions, then reload this page and reopen this window."
+      : "Couldn't read this page — reload it and try again.",
+  };
+}
+
+const pagePath = (u) => {
+  try { return decodeURIComponent(u.replace(/^file:\/{2,3}/i, "")) || u; } catch { return u; }
+};
+
+async function saveChecklist() {
+  const btn = $("go");
+  busy = true;
+  btn.disabled = true;
+  btn.textContent = "Sending…";
+  try {
+    const res = await fetch(`${BASE}/ext/checklist`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: pageUrl, items: checklist.rows }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `App error ${res.status}`);
+    tracked = data.id || "";
+    const n = data.total || 0, already = data.already || 0;
+    setMessage(n
+      ? `Saving ${n} song${n === 1 ? "" : "s"} into ${data.folder}${already ? ` (${already} already there)` : ""} — progress shows below.`
+      : `Nothing to save — all ${already} song${already === 1 ? "" : "s"} are already in ${data.folder}.`, "good");
+    btn.textContent = "Save again";
+  } catch (err) {
+    const msg = String((err && err.message) || err);
+    const offline = !navigator.onLine || /failed to fetch|network ?error|load failed/i.test(msg);
+    setMessage(offline ? "The app isn't answering. Start it below and try again." : msg, "bad");
+    btn.textContent = "Try again";
+  }
+  busy = false;
+  if (!(await refreshStatus())) {
+    setMessage("The app stopped. Start it again below and keep its tab open.", "bad");
+  }
+}
+
 async function init() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   pageUrl = (tab && tab.url) || "";
+  tabId = tab ? tab.id : null;
   const supported = /^https?:\/\//i.test(pageUrl);
+  const localList = /^file:\/\//i.test(pageUrl) && /\.html?($|[?#])/i.test(pageUrl);
+  if (localList) {
+    $("page").textContent = pagePath(pageUrl);
+    $("page").title = pageUrl;
+    $("modeRow").hidden = true;
+    checklist = await readChecklist(tabId);
+    if (checklist.ok && !checklist.rows.length) {
+      checklist.ok = false;
+      checklist.error = checklist.total
+        ? `All ${checklist.total} songs are ticked as Done. Untick the songs you want to save, then reopen this window.`
+        : "No songs with a downloadable link were found on this page.";
+    }
+    if (!checklist.ok) {
+      blocked = checklist.error;
+      $("go").textContent = "Can't read checklist";
+    } else {
+      const n = checklist.rows.length;
+      $("go").textContent = `Save ${n} song${n === 1 ? "" : "s"}`;
+    }
+    const on = await refreshStatus();
+    if (!checklist.ok) return setMessage(checklist.error, "bad");
+    const n = checklist.rows.length;
+    setMessage(`${n} song${n === 1 ? "" : "s"} ready — saved as m4a into the _incoming folder beside this checklist. Rows ticked as Done are skipped.`, "");
+    if (!on) setMessage("The app isn't running. Start it below, then press Save.", "bad");
+    return;
+  }
   $("page").textContent = supported ? pageUrl : "This page can't be downloaded";
   $("page").title = pageUrl;
   if (!supported) {
@@ -103,6 +235,7 @@ async function init() {
 }
 
 $("go").addEventListener("click", async () => {
+  if (checklist) return saveChecklist();
   const btn = $("go");
   busy = true;
   btn.disabled = true;
@@ -214,6 +347,21 @@ async function pollJobs() {
   }
   renderJobs(latestJobs);
   showPreparing();
+  reportTracked();
+}
+
+/* First time the checklist job is seen finished, say how it went. */
+function reportTracked() {
+  if (!tracked) return;
+  const j = latestJobs.find((x) => x.id === tracked);
+  if (!j || !isEnded(j.status)) return;
+  tracked = "";
+  if (j.status === "done") setMessage(`Saved — ${j.file || "done"}.`, "good");
+  else if (j.status === "cancelled") setMessage("Cancelled — songs already saved stay in the folder.", "bad");
+  else {
+    const pos = j.entries_done ? ` (after ${j.entries_done} of ${j.entries_total})` : "";
+    setMessage(`Stopped: ${j.error || "download failed"}${pos}.`, "bad");
+  }
 }
 
 /* While the button waits for the app, show what it is doing: a long

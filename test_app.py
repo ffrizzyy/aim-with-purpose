@@ -89,6 +89,15 @@ class CookieFailYDL(FakeYDL):
         super().download(urls)
 
 
+class HalfListYDL(FakeYDL):
+    """Fails for any URL containing 'bad', like one dead song in a checklist."""
+
+    def download(self, urls):
+        if any("v=bad" in u for u in urls):
+            raise RuntimeError("ERROR: [youtube] bad: Video unavailable")
+        super().download(urls)
+
+
 class FakeHeaders:
     def __init__(self, ctype):
         self.ctype = ctype
@@ -1661,6 +1670,208 @@ class AppTests(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             names = sorted(zf.namelist())
         self.assertEqual(names, ["abc123.mp4", "brief.pdf"])
+
+    LIST_HTML = (
+        "<!doctype html><html><body><table><tbody id=tb></tbody></table><script>\n"
+        "const ITEMS = " + json.dumps([
+            {"dest": "D:\\Music\\lagu\\mp3\\21 Pilots - Heavydirtysoul.mp3",
+             "ytm": "https://music.youtube.com/watch?v=lzXRdS9cynQ",
+             "yt": "https://www.youtube.com/results?search_query=x"},
+            {"dest": "D:\\Music\\lagu\\mp3\\21 Pilots - Heathens (DISTO Remix).mp3",
+             "ytm": "", "yt": "https://www.youtube.com/results?search_query=y"},
+            {"dest": "D:\\Music\\lagu\\mp3\\Artist - Two.mp3",
+             "ytm": "https://music.youtube.com/watch?v=AAAAAAAAAAA"},
+            {"dest": "D:\\Music\\lagu\\mp3\\Artist - Two (Alt).mp3",
+             "ytm": "https://music.youtube.com/watch?v=AAAAAAAAAAA"},
+        ]) + ";\n</script></body></html>"
+    )
+
+    def _make_list(self, html=None):
+        base = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, base, True)
+        work = os.path.join(base, "_work")
+        incoming = os.path.join(base, "_incoming")
+        os.makedirs(work)
+        os.makedirs(incoming)
+        path = os.path.join(work, "redownload.html")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(self.LIST_HTML if html is None else html)
+        return base, path, incoming
+
+    def _file_url(self, path):
+        return "file:///" + path.replace("\\", "/")
+
+    def _wait_job(self, job_id, timeout=8):
+        end = time.time() + timeout
+        while time.time() < end:
+            with app.JOBS_LOCK:
+                job = dict(app.JOBS[job_id])
+            if job["status"] not in app.JOB_ACTIVE:
+                return job
+            time.sleep(0.05)
+        self.fail(f"job {job_id} still {job['status']}")
+
+    def test_local_list_rows_from_checklist_items(self):
+        base, path, _incoming = self._make_list()
+        self.assertEqual(app.list_path(self._file_url(path)), path)
+        self.assertEqual(app.list_path(path), path)
+        rows = app.list_rows(app.read_list_file(path))
+        self.assertEqual([(r["url"], r["name"]) for r in rows], [
+            ("https://music.youtube.com/watch?v=lzXRdS9cynQ", "21 Pilots - Heavydirtysoul"),
+            ("https://music.youtube.com/watch?v=AAAAAAAAAAA", "Artist - Two"),
+            ("https://music.youtube.com/watch?v=AAAAAAAAAAA", "Artist - Two (Alt)"),
+        ])
+        self.assertEqual(rows[0]["dest"], "D:\\Music\\lagu\\mp3\\21 Pilots - Heavydirtysoul.mp3")
+
+    def test_local_list_rows_from_plain_anchors(self):
+        html = ("<ul>"
+                '<li><a href="https://music.youtube.com/watch?v=lzXRdS9cynQ">One</a></li>'
+                '<li><a href="https://www.youtube.com/results?search_query=x">Search</a></li>'
+                '<li><a href="https://example.com/not-supported">Nope</a></li>'
+                '<li><a href="https://www.youtube.com/watch?v=BBBBBBBBBBB&amp;list=PL1">Two</a></li>'
+                "</ul>")
+        rows = app.list_rows(html)
+        self.assertEqual([(r["url"], r["name"]) for r in rows], [
+            ("https://music.youtube.com/watch?v=lzXRdS9cynQ", ""),
+            ("https://www.youtube.com/watch?v=BBBBBBBBBBB&list=PL1", ""),
+        ])
+
+    def test_incoming_dir_rules(self):
+        base, path, incoming = self._make_list()
+        self.assertEqual(app.incoming_dir(path), incoming)
+        other = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, other, True)
+        with open(os.path.join(other, "list.html"), "w", encoding="utf-8") as fh:
+            fh.write("<html></html>")
+        self.assertEqual(app.incoming_dir(os.path.join(other, "list.html")),
+                         os.path.join(other, "_incoming"))
+        # A dest folder whose parent has _incoming wins over a brand-new folder.
+        dest = os.path.join(base, "mp3", "x.mp3")
+        self.assertEqual(app.incoming_dir(os.path.join(other, "list.html"), [dest]),
+                         os.path.join(base, "_incoming"))
+        self.assertEqual(app.incoming_dir(os.path.join(incoming, "list.html")), incoming)
+
+    def test_local_list_download_writes_m4a_to_incoming(self):
+        base, path, incoming = self._make_list()
+        old = os.path.join(incoming, "Artist - Two (Alt).m4a")
+        with open(old, "wb") as fh:
+            fh.write(b"old")
+        FakeYDL.files = ["m4a"]
+        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            r = self.client.post("/download", json={
+                "url": self._file_url(path), "mode": "video", "browser": "edge"})
+            self.assertEqual(r.status_code, 200)
+            data = r.get_json()
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["total"], 2)
+            self.assertEqual(data["already"], 1)
+            self.assertEqual(data["folder"], incoming)
+            job = self._wait_job(data["id"])
+        self.assertEqual(job["status"], "done", job)
+        self.assertEqual(job["entries_total"], 2)
+        self.assertEqual(job["entries_done"], 2)
+        self.assertIn("2 saved into " + incoming, job["file"])
+        self.assertEqual(job["skipped"], 0)
+        with open(os.path.join(incoming, "21 Pilots - Heavydirtysoul.m4a"), "rb") as fh:
+            self.assertEqual(fh.read(), b"payload-m4a")
+        with open(os.path.join(incoming, "Artist - Two.m4a"), "rb") as fh:
+            self.assertEqual(fh.read(), b"payload-m4a")
+        with open(old, "rb") as fh:
+            self.assertEqual(fh.read(), b"old")
+        # The list is always audio, and YouTube rows ignore the forwarded session.
+        first = LAST["passes"][0]
+        self.assertEqual(first["format"], app.AUDIO_FORMAT)
+        self.assertNotIn("cookiesfrombrowser", first)
+        self.assertNotIn("cookiefile", first)
+
+    def test_local_list_skips_bad_row_and_reports(self):
+        html = ('<script>const ITEMS = ' + json.dumps([
+            {"dest": "D:\\x\\good.mp3", "ytm": "https://music.youtube.com/watch?v=goodgoodgoo"},
+            {"dest": "D:\\x\\bad.mp3", "ytm": "https://music.youtube.com/watch?v=badbadbadba"},
+        ]) + ";</script>")
+        base, path, incoming = self._make_list(html)
+        FakeYDL.files = ["m4a"]
+        with mock.patch.object(app, "YoutubeDL", HalfListYDL):
+            data = self.client.post("/download", json={"url": path}).get_json()
+            self.assertEqual(data["total"], 2)
+            job = self._wait_job(data["id"])
+        self.assertEqual(job["status"], "done", job)
+        self.assertEqual(job["skipped"], 1)
+        self.assertIn("1 saved into", job["file"])
+        self.assertIn("1 failed", job["file"])
+        self.assertTrue(os.path.exists(os.path.join(incoming, "good.m4a")))
+        self.assertFalse(os.path.exists(os.path.join(incoming, "bad.m4a")))
+
+    def test_local_list_nothing_left_to_save(self):
+        base, path, incoming = self._make_list()
+        for name in ("21 Pilots - Heavydirtysoul", "Artist - Two", "Artist - Two (Alt)"):
+            with open(os.path.join(incoming, name + ".m4a"), "wb") as fh:
+                fh.write(b"here")
+        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            r = self.client.post("/download", json={"url": path})
+            self.assertEqual(r.status_code, 200)
+            data = r.get_json()
+            self.assertEqual(data["total"], 0)
+            self.assertEqual(data["already"], 3)
+            self.assertEqual(data["folder"], incoming)
+            job = self._wait_job(data["id"])
+        self.assertEqual(job["status"], "done")
+        self.assertNotIn("passes", LAST)
+
+    def test_ext_checklist_endpoint(self):
+        base, path, incoming = self._make_list()
+        FakeYDL.files = ["m4a"]
+        items = [
+            {"u": "https://music.youtube.com/watch?v=lzXRdS9cynQ",
+             "d": "D:\\Music\\lagu\\mp3\\21 Pilots - Heavydirtysoul.mp3"},
+            {"u": "https://www.youtube.com/results?search_query=x", "d": "D:\\x\\search.mp3"},
+        ]
+        with mock.patch.object(app, "YoutubeDL", FakeYDL):
+            r = self.client.post("/ext/checklist", json={"url": self._file_url(path), "items": items})
+            self.assertEqual(r.status_code, 200)
+            data = r.get_json()
+            self.assertEqual(data["total"], 1)
+            self.assertEqual(data["folder"], incoming)
+            job = self._wait_job(data["id"])
+        self.assertEqual(job["status"], "done", job)
+        self.assertEqual(job["source"], "ext")
+        with open(os.path.join(incoming, "21 Pilots - Heavydirtysoul.m4a"), "rb") as fh:
+            self.assertEqual(fh.read(), b"payload-m4a")
+
+        r = self.client.post("/ext/checklist", json={"url": "https://example.com/x.html", "items": items})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("from disk", r.get_json()["error"])
+        r = self.client.post("/ext/checklist", json={"url": path, "items": [items[1]]})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("No songs", r.get_json()["error"])
+        r = self.client.post("/ext/checklist", json={"url": path, "items": "nope"})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("No songs", r.get_json()["error"])
+
+    def test_local_list_validation_and_info(self):
+        base, path, _incoming = self._make_list()
+        r = self.client.post("/download", json={"url": "file:///D:/nope/missing.html"})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.get_json()["error"], "That file wasn't found")
+        r = self.client.post("/download", json={"url": "D:\\nope\\missing.html"})
+        self.assertEqual(r.get_json()["error"], "That file wasn't found")
+        txt = os.path.join(base, "notes.txt")
+        with open(txt, "w", encoding="utf-8") as fh:
+            fh.write("x")
+        r = self.client.post("/info", json={"url": txt})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.get_json()["error"], "That file isn't an HTML list")
+        for url in (self._file_url(path), path):
+            r = self.client.post("/info", json={"url": url})
+            self.assertEqual(r.status_code, 200)
+            d = r.get_json()
+            self.assertEqual((d["site"], d["uploader"], d["count"]), ("Local list", "redownload.html", 3))
+        empty = os.path.join(base, "_work", "empty.html")
+        with open(empty, "w", encoding="utf-8") as fh:
+            fh.write("<html><body>no links</body></html>")
+        r = self.client.post("/download", json={"url": empty})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.get_json()["error"], "No links found in that list")
 
     def test_edge_cookie_filter_and_login_detection(self):
         cookies = [

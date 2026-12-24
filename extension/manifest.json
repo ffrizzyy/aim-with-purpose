@@ -1,12 +1,13 @@
 {
   "manifest_version": 3,
   "name": "Aim with Purpose",
-  "version": "1.9.8",
+  "version": "1.9.9",
   "description": "One-click download for the page you're viewing: sends it to your local Aim with Purpose app.",
-  "permissions": ["activeTab", "cookies", "downloads", "contextMenus", "nativeMessaging"],
+  "permissions": ["activeTab", "cookies", "downloads", "contextMenus", "nativeMessaging", "scripting"],
   "host_permissions": [
     "http://127.0.0.1:5000/*",
     "http://localhost:5000/*",
+    "file:///*",
     "*://*.instagram.com/*",
     "*://*.tiktok.com/*",
     "*://*.x.com/*",

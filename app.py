@@ -38,7 +38,7 @@ import webbrowser
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
 
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -589,6 +589,7 @@ const apiSites = async () => (await fetch('/sites')).json();
 const apiInfo = async b => (await api('/info', b)).json();
 const apiDownload = async b => {
   const res = await api('/download', b);
+  if ((res.headers.get('Content-Type') || '').includes('application/json')) return {json: await res.json()};
   const m = /filename="?([^";]+)"?/.exec(res.headers.get('Content-Disposition') || '');
   return {name: m ? m[1] : 'video.mp4', blob: await res.blob()};
 };
@@ -628,7 +629,9 @@ function setStatus(kind, msg) {
   el.append(svg, span);
 }
 
+const localRef = link => /^file:/i.test(link) || /^[A-Za-z]:[\\/]/.test(link) || /^\\\\/.test(link);
 function siteOf(link) {
+  if (localRef(link)) return 'Local list';
   let host;
   try { host = new URL(/^https?:\/\//i.test(link) ? link : 'https://' + link).hostname.toLowerCase(); }
   catch { return null; }
@@ -682,7 +685,7 @@ async function preview() {
   const links = getLinks();
   if (!links.length) return setStatus('err', 'Paste a link');
   busy(true); setStatus('busy', 'Looking…');
-  if (mode === 'files') {
+  if (mode === 'files' && !localRef(links[0])) {
     try { await checkDocs(links[0]); $('preview').classList.remove('show'); setStatus('ok', 'Document ready — press Download'); }
     catch (e) { setStatus('err', e.message); }
     finally { busy(false); }
@@ -714,7 +717,8 @@ async function save() {
   setStatus('busy', links.length > 1 ? 'Downloading ' + links.length + ' files…' : 'Downloading…');
   const results = await Promise.all(links.map(async link => {
     try {
-      const {name, blob} = await apiDownload(opts(link));
+      const {name, blob, json} = await apiDownload(opts(link));
+      if (json) return {ok: true, list: json};
       saveBlob(blob, name);
       return {ok: true, name};
     } catch (e) { return {ok: false, error: e.message}; }
@@ -722,6 +726,16 @@ async function save() {
   const saved = results.filter(r => r.ok);
   const failed = results.length - saved.length;
   const firstErr = (results.find(r => !r.ok) || {}).error || '';
+  const list = saved.find(r => r.list);
+  if (list) {
+    const j = list.list, n = j.total || 0, already = j.already || 0;
+    const msg = n
+      ? 'Saving ' + n + ' song' + (n === 1 ? '' : 's') + ' into ' + j.folder + (already ? ' (' + already + ' already there)' : '') + ' — progress below'
+      : 'Already there — ' + already + ' song' + (already === 1 ? '' : 's') + ' in ' + j.folder;
+    setStatus(failed ? 'err' : 'ok', failed ? msg + '. ' + firstErr : msg);
+    busy(false);
+    return;
+  }
   if (!failed) setStatus('ok', saved.length > 1 ? saved.length + ' files saved' : saved[0].name);
   else if (saved.length) setStatus('err', saved.length + ' saved, ' + failed + ' failed. ' + firstErr);
   else setStatus('err', firstErr);
@@ -1141,7 +1155,7 @@ def read_request():
     """Return (url, browser, mode, extras, cookies, error)."""
     data = request.get_json(silent=True) or {}
     url = (data.get("url") or "").strip()
-    if url and "://" not in url:
+    if url and "://" not in url and not is_local_ref(url):
         url = "https://" + url
     browser = (data.get("browser") or "").strip().lower()
     mode = (data.get("mode") or "video").strip().lower()
@@ -1157,7 +1171,10 @@ def read_request():
     doc_page = (mode in ("files", "everything") and parsed.scheme in ("http", "https")
                 and bool(parsed.hostname))
     media_link = parsed.scheme in ("http", "https") and bool(parsed.hostname) and is_media_url(url)
-    if not site_for(url) and not is_doc_url(url) and not doc_page and not media_link:
+    local = is_local_ref(url)
+    if local and not list_path(url):
+        err = "That file wasn't found" if not local_path(url) else "That file isn't an HTML list"
+    elif not local and not site_for(url) and not is_doc_url(url) and not doc_page and not media_link:
         err = "Link not supported"
     elif browser not in ("", "chrome", "firefox", "edge", "safari"):
         err = "Unsupported browser"
@@ -2621,6 +2638,15 @@ def info():
     if error:
         return jsonify(error=error), 400
 
+    path = list_path(url)
+    if path:
+        try:
+            rows = list_rows(read_list_file(path))
+        except OSError:
+            return jsonify(error="Couldn't read that list"), 400
+        return jsonify(site="Local list", uploader=os.path.basename(path), duration=None,
+                       count=len(rows), thumb=None)
+
     user = instagram_username(url)
     if user:
         try:
@@ -3334,13 +3360,368 @@ def download_response(url, browser, mode, extras, cookies, done=None, job=None, 
                 done()
 
 
+# --- link lists: a local HTML checklist saved to an _incoming folder --------
+LIST_EXTS = (".html", ".htm")
+ANCHOR_LINK = re.compile(r'<a\b[^>]*?\bhref\s*=\s*["\']([^"\']+)["\']', re.I)
+
+
+def is_local_ref(url: str) -> bool:
+    """True for a file:// link or a pasted Windows path."""
+    url = (url or "").strip().strip('"')
+    return bool(url) and (url.lower().startswith("file:") or bool(re.match(r"^[A-Za-z]:[\\/]", url))
+                          or url.startswith("\\\\"))
+
+
+def local_path(url: str):
+    """Filesystem path an existing local link points at, else None."""
+    url = (url or "").strip().strip('"')
+    if not is_local_ref(url):
+        return None
+    if url.lower().startswith("file:"):
+        try:
+            p = urlparse(url)
+        except ValueError:
+            return None
+        raw = unquote(p.path or "")
+        if p.netloc and p.netloc.lower() != "localhost":
+            raw = (p.netloc + raw) if re.match(r"^[A-Za-z]:$", p.netloc) else ("//" + p.netloc + raw)
+        if re.match(r"^/[A-Za-z]:", raw):
+            raw = raw[1:]
+        path = raw
+    else:
+        path = url
+    path = os.path.normpath(path)
+    return path if os.path.isfile(path) else None
+
+
+def list_path(url: str):
+    """Existing HTML checklist file a link points at, else None."""
+    path = local_path(url)
+    if path and os.path.splitext(path)[1].lower() in LIST_EXTS:
+        return path
+    return None
+
+
+def read_list_file(path: str):
+    with open(path, "r", encoding="utf-8-sig", errors="replace") as fh:
+        return fh.read(20_000_000)
+
+
+def is_search_url(url: str) -> bool:
+    """Search-results links are pages to pick from, not songs."""
+    try:
+        p = urlparse(url)
+    except ValueError:
+        return False
+    host = (p.hostname or "").lower()
+    path = (p.path or "").lower()
+    return ((host == "youtube.com" or host.endswith(".youtube.com")) and path.startswith("/results")) \
+        or (host == "music.youtube.com" and path.startswith("/search"))
+
+
+def list_stem(dest: str) -> str:
+    stem = os.path.splitext(re.split(r"[\\/]", dest or "")[-1])[0]
+    return re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", stem).strip().rstrip(". ")[:180]
+
+
+def list_rows(html: str) -> list:
+    """Songs listed in a checklist page: [{url, name, dest}] (name = dest stem)."""
+    rows, seen = [], set()
+
+    def add(url, dest=""):
+        url = (url or "").strip()
+        if not url or not site_for(url) or is_search_url(url):
+            return
+        key = (url, list_stem(dest))
+        if key in seen:
+            return
+        seen.add(key)
+        rows.append({"url": url, "name": key[1], "dest": dest or ""})
+
+    m = re.search(r"\b(?:const|let|var)\s+ITEMS\s*=\s*", html)
+    items = None
+    if m:
+        try:
+            items, _end = json.JSONDecoder().raw_decode(html, m.end())
+        except ValueError:
+            items = None
+    if isinstance(items, list):
+        # A generated checklist: every row carries its pick and destination.
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            url = next((str(it.get(k) or "").strip() for k in ("ytm", "watch", "url", "link", "yt")
+                        if str(it.get(k) or "").strip()), "")
+            add(url, str(it.get("dest") or ""))
+        return rows
+    for href in ANCHOR_LINK.findall(html):
+        add(html_lib.unescape(href))
+    return rows
+
+
+def incoming_dir(html_path: str, dests=()) -> str:
+    """The _incoming folder that belongs next to a checklist file."""
+    folder = os.path.dirname(os.path.abspath(html_path))
+    base = os.path.basename(folder).lower()
+    if base == "_incoming":
+        return folder
+    if base == "_work":
+        return os.path.join(os.path.dirname(folder), "_incoming")
+    sib = os.path.join(os.path.dirname(folder), "_incoming")
+    if os.path.isdir(os.path.join(folder, "_incoming")):
+        return os.path.join(folder, "_incoming")
+    if os.path.isdir(sib):
+        return sib
+    for dest in dests:
+        if dest:
+            cand = os.path.join(os.path.dirname(os.path.dirname(os.path.normpath(dest))), "_incoming")
+            if os.path.isdir(cand):
+                return cand
+    return os.path.join(folder, "_incoming")
+
+
+def _list_hook(job, index, total):
+    def hook(d):
+        if _is_cancelled(job):
+            raise _abort_ytdl()
+        if job is None or job.get("status") == "error":
+            return
+        try:
+            status = d.get("status")
+            if status == "downloading":
+                size = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                frac = (d.get("downloaded_bytes") or 0) / size if size else 0
+                job_set(job, status="running", speed=d.get("speed"), eta=d.get("eta"),
+                        progress=min(1.0, (index + frac) / max(1, total)))
+            elif status == "finished":
+                job_set(job, status="running", speed=None, eta=None,
+                        progress=min(1.0, (index + 0.99) / max(1, total)))
+        except Exception:
+            pass
+    return hook
+
+
+def _media_files(folder: str) -> list:
+    return sorted(os.path.join(folder, f) for f in os.listdir(folder)
+                  if os.path.isfile(os.path.join(folder, f))
+                  and not f.endswith((".part", ".ytdl", ".temp")))
+
+
+def _list_fetch(url, outdir, outtmpl, job, index, total, browser, cookies):
+    """Download one row's audio into outdir; returns the media file path."""
+    def attempt(b, c):
+        with cookie_file(c) as cookiefile:
+            opts = {
+                **base_opts(b, cookiefile),
+                "outtmpl": outtmpl,
+                "format": AUDIO_FORMAT,
+                "socket_timeout": 30,
+            }
+            if job is not None:
+                opts["progress_hooks"] = [_list_hook(job, index, total)]
+                opts["match_filter"] = _cancel_filter(job)
+                if _is_cancelled(job):
+                    raise JobCancelled()
+            with YoutubeDL(opts) as ydl:
+                ydl.download([url])
+
+    passes = [("", "")]
+    if browser or cookies:
+        # Same rule as playlists: YouTube stalls a forwarded session, so the
+        # login is only kept as a second try for songs that need it.
+        passes = ([("", ""), (browser, cookies)] if is_youtube(url)
+                  else [(browser, cookies), ("", "")])
+    last = None
+    # One extra run of the first pass recovers YouTube's transient throttling.
+    for n, (b, c) in enumerate(passes + passes[:1]):
+        if _is_cancelled(job):
+            raise JobCancelled()
+        if job is not None and job.get("status") == "error":
+            raise JobCancelled()
+        if n:
+            time.sleep(1.5)
+        try:
+            attempt(b, c)
+        except Exception as e:
+            last = e
+        files = _media_files(outdir)
+        if files:
+            return files[0]
+        if _is_cancelled(job) or (job is not None and job.get("status") == "error"):
+            raise JobCancelled()
+    raise last or RuntimeError("Nothing downloaded")
+
+
+def _as_m4a(src: str, dst: str):
+    """Place src at dst as m4a; only non-m4a audio needs ffmpeg to transcode."""
+    part = dst + ".part"
+    try:
+        if src.lower().endswith(".m4a"):
+            shutil.copyfile(src, part)
+        else:
+            ffmpeg = shutil.which("ffmpeg")
+            if not ffmpeg:
+                return False
+            done = subprocess.run(
+                [ffmpeg, "-y", "-loglevel", "error", "-i", src, "-vn", "-c:a", "aac",
+                 "-b:a", "256k", "-movflags", "+faststart", "-f", "mp4", part],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600,
+                check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if done.returncode != 0:
+                raise RuntimeError("ffmpeg failed")
+        os.replace(part, dst)
+        return True
+    except Exception:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise
+
+
+def list_worker(job, todo, incoming, browser, cookies, already):
+    """Save each pending row as <incoming>/<name>.m4a; one bad song never stops the rest."""
+    tmp = tempfile.mkdtemp(prefix="aim_with_purpose_")
+    worker_key = job.get("id")
+    if worker_key:
+        with WORKERS_LOCK:
+            WORKERS[worker_key] = tmp
+    total = len(todo)
+    saved, failed, last_err = 0, 0, None
+    try:
+        os.makedirs(incoming, exist_ok=True)
+        job_set(job, status="running", error="", finished=None, item="", note="",
+                entries_total=total, entries_done=0, progress=0.0)
+        for i, row in enumerate(todo):
+            if _is_cancelled(job):
+                job_cancelled(job)
+                return
+            if job.get("status") == "error":
+                return
+            stem = row.get("name") or ""
+            job_set(job, item=stem or row["url"], entries_done=i)
+            row_dir = os.path.join(tmp, f"r{i}")
+            os.makedirs(row_dir, exist_ok=True)
+            try:
+                outtmpl = os.path.join(row_dir, "track.%(ext)s" if stem
+                                       else "%(artist,uploader)s - %(title)s.%(ext)s")
+                src = _list_fetch(row["url"], row_dir, outtmpl, job, i, total, browser, cookies)
+                if not stem:
+                    tidy_song_names(row_dir)
+                    src = _media_files(row_dir)[0]
+                    stem = list_stem(os.path.splitext(os.path.basename(src))[0]) or f"Track {i + 1}"
+                _as_m4a(src, os.path.join(incoming, stem + ".m4a"))
+                saved += 1
+            except Exception as e:
+                if _is_cancelled(job):
+                    job_cancelled(job)
+                    return
+                failed += 1
+                last_err = e
+            finally:
+                shutil.rmtree(row_dir, ignore_errors=True)
+            job_set(job, entries_done=i + 1, progress=min(1.0, (i + 1) / max(1, total)),
+                    speed=None, eta=None)
+        if _is_cancelled(job):
+            job_cancelled(job)
+            return
+        if job.get("status") == "error":
+            return
+        if not saved and not already and failed:
+            job_fail(job, friendly(last_err, "song", "audio") if last_err else "Download failed")
+            return
+        bits = [f"{saved} saved into {incoming}"]
+        if already:
+            bits.append(f"{already} already there")
+        if failed:
+            bits.append(f"{failed} failed")
+        job_done(job, " · ".join(bits))
+        job_set(job, skipped=failed)
+    finally:
+        if worker_key:
+            with WORKERS_LOCK:
+                WORKERS.pop(worker_key, None)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def start_list_job(url, path, rows, browser, cookies, source):
+    """Queue a checklist for the _incoming folder; returns the JSON response."""
+    incoming = incoming_dir(path, [r.get("dest") or "" for r in rows])
+    todo, already = [], 0
+    for row in rows:
+        if row.get("name") and os.path.exists(os.path.join(incoming, row["name"] + ".m4a")):
+            already += 1
+        else:
+            todo.append(row)
+    title = os.path.basename(path)
+    with JOBS_LOCK:
+        for j in JOBS.values():
+            if j["status"] in JOB_ACTIVE and j.get("list") == path:
+                return jsonify(ok=True, id=j["id"], total=j.get("entries_total") or 0,
+                               already=already, folder=incoming, title=title, running=True)
+    job = job_new(url, "audio", source)
+    job["list"] = path
+    job_set(job, title=title, entries_total=len(todo), entries_done=0,
+            progress=0.0 if todo else 1.0)
+    if not todo:
+        job_done(job, f"{already} already in {incoming}")
+        return jsonify(ok=True, id=job["id"], total=0, already=already,
+                       folder=incoming, title=title)
+    threading.Thread(target=list_worker,
+                     args=(job, todo, incoming, browser, cookies, already),
+                     daemon=True).start()
+    return jsonify(ok=True, id=job["id"], total=len(todo), already=already,
+                   folder=incoming, title=title)
+
+
 @app.post("/download")
 def download():
     url, browser, mode, extras, cookies, error = read_request()
     if error:
         return jsonify(error=error), 400
+    path = list_path(url)
+    if path:
+        try:
+            rows = list_rows(read_list_file(path))
+        except OSError:
+            return jsonify(error="Couldn't read that list"), 400
+        if not rows:
+            return jsonify(error="No links found in that list"), 400
+        return start_list_job(url, path, rows, browser, cookies, "web")
     job = job_new(url, mode, "web")
     return download_response(url, browser, mode, extras, cookies, job=job)
+
+
+@app.post("/ext/checklist")
+def ext_checklist():
+    """Songs checked off on a local checklist page in the extension -> _incoming."""
+    if not request.is_json:
+        return jsonify(error="JSON required"), 415
+    data = request.get_json(silent=True) or {}
+    url = str(data.get("url") or "").strip()
+    path = list_path(url)
+    if not path:
+        return jsonify(error="Open the checklist file from disk first"), 400
+    items = data.get("items")
+    if not isinstance(items, list):
+        return jsonify(error="No songs selected"), 400
+    rows, seen = [], set()
+    for it in items[:2000]:
+        if not isinstance(it, dict):
+            continue
+        u = str(it.get("u") or it.get("url") or "").strip()
+        if not u.startswith(("http://", "https://")) or not site_for(u) or is_search_url(u):
+            continue
+        dest = str(it.get("d") or it.get("dest") or "")
+        key = (u, list_stem(dest))
+        if key in seen:
+            continue
+        seen.add(key)
+        rows.append({"url": u, "name": key[1], "dest": dest})
+    if not rows:
+        return jsonify(error="No songs with a downloadable link were selected"), 400
+    return start_list_job(url, path, rows, "", "", "ext")
 
 
 @app.get("/jobs")
